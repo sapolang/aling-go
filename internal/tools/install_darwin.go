@@ -13,7 +13,10 @@ import (
 	"aling-go/internal/proc"
 )
 
-const darwinLinkPath = "/usr/local/bin/aling-go"
+const (
+	homebrewLinkPath = "/opt/homebrew/bin/aling-go"
+	fallbackLinkPath = "/usr/local/bin/aling-go"
+)
 
 // linkState 描述注册路径的现状。
 type linkState int
@@ -49,12 +52,26 @@ func installCLI() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("获取可执行文件路径失败: %w", err)
 	}
-	return installCLIAt(darwinLinkPath, exe, runAdminScript)
+
+	// 旧版固定在 /usr/local/bin；已注册过时继续用，避免留下两条软链。
+	if state, target, err := inspectLink(fallbackLinkPath); err == nil &&
+		state == linkSymlink && target == exe {
+		return installCLIAt(fallbackLinkPath, exe, runAdminScript)
+	}
+
+	// 优先试 Homebrew 的 bin（Apple Silicon 上属主是当前用户，免提权）；
+	// 目录不存在或写不进去就回退到 /usr/local/bin 并提权。
+	if _, err := os.Stat(filepath.Dir(homebrewLinkPath)); err == nil {
+		if msg, err := installCLIAt(homebrewLinkPath, exe, runUserScript); err == nil {
+			return msg, nil
+		}
+	}
+	return installCLIAt(fallbackLinkPath, exe, runAdminScript)
 }
 
 // installCLIAt 在 linkPath 创建指向 exe 的软链。
 // 普通文件/目录一律拒绝覆盖；已指向 exe 时直接返回，避免每次都弹授权框。
-func installCLIAt(linkPath, exe string, runAdmin func(string) ([]byte, error)) (string, error) {
+func installCLIAt(linkPath, exe string, run func(string) ([]byte, error)) (string, error) {
 	state, current, err := inspectLink(linkPath)
 	if err != nil {
 		return "", fmt.Errorf("检查 %s 失败: %w", linkPath, err)
@@ -66,23 +83,43 @@ func installCLIAt(linkPath, exe string, runAdmin func(string) ([]byte, error)) (
 		return fmt.Sprintf("aling-go 已注册：%s -> %s", linkPath, exe), nil
 	}
 
-	// 用管理员权限创建软链；/usr/local/bin 在 macOS 上通常需要提权。
 	cmd := fmt.Sprintf("mkdir -p %s && ln -sfn %s %s",
 		shellQuote(filepath.Dir(linkPath)), shellQuote(exe), shellQuote(linkPath))
-	script := "do shell script " + appleScriptQuote(cmd) + " with administrator privileges"
-	out, err := runAdmin(script)
+	out, err := run(cmd)
 	if err != nil {
-		return "", fmt.Errorf("注册失败（需要管理员授权）: %w: %s", err, strings.TrimSpace(string(out)))
+		return "", fmt.Errorf("注册失败: %w: %s", err, strings.TrimSpace(string(out)))
 	}
 	return fmt.Sprintf("已注册 aling-go 命令：%s -> %s\n现在可以在任意目录运行 aling-go tool ...", linkPath, exe), nil
 }
 
 func uninstallCLI() (string, error) {
-	return uninstallCLIAt(darwinLinkPath, runAdminScript)
+	var removed []string
+	for _, linkPath := range []string{homebrewLinkPath, fallbackLinkPath} {
+		state, _, err := inspectLink(linkPath)
+		if err != nil {
+			return "", fmt.Errorf("检查 %s 失败: %w", linkPath, err)
+		}
+		if state == linkMissing {
+			continue
+		}
+		run := runAdminScript
+		if linkPath == homebrewLinkPath {
+			run = runUserScript
+		}
+		msg, err := uninstallCLIAt(linkPath, run)
+		if err != nil {
+			return "", err
+		}
+		removed = append(removed, msg)
+	}
+	if len(removed) == 0 {
+		return "aling-go 命令尚未注册", nil
+	}
+	return strings.Join(removed, "\n"), nil
 }
 
 // uninstallCLIAt 移除 installCLIAt 创建的软链。普通文件/目录一律不删。
-func uninstallCLIAt(linkPath string, runAdmin func(string) ([]byte, error)) (string, error) {
+func uninstallCLIAt(linkPath string, run func(string) ([]byte, error)) (string, error) {
 	state, _, err := inspectLink(linkPath)
 	if err != nil {
 		return "", fmt.Errorf("检查 %s 失败: %w", linkPath, err)
@@ -94,14 +131,18 @@ func uninstallCLIAt(linkPath string, runAdmin func(string) ([]byte, error)) (str
 		return "", fmt.Errorf("%s 已存在但不是软链，未删除", linkPath)
 	}
 
-	script := "do shell script " + appleScriptQuote("rm -f "+shellQuote(linkPath)) + " with administrator privileges"
-	out, err := runAdmin(script)
+	out, err := run("rm -f " + shellQuote(linkPath))
 	if err != nil {
-		return "", fmt.Errorf("卸载失败（需要管理员授权）: %w: %s", err, strings.TrimSpace(string(out)))
+		return "", fmt.Errorf("卸载失败: %w: %s", err, strings.TrimSpace(string(out)))
 	}
 	return fmt.Sprintf("已移除 %s", linkPath), nil
 }
 
-func runAdminScript(script string) ([]byte, error) {
+func runUserScript(cmd string) ([]byte, error) {
+	return proc.Command("sh", "-c", cmd).CombinedOutput()
+}
+
+func runAdminScript(cmd string) ([]byte, error) {
+	script := "do shell script " + appleScriptQuote(cmd) + " with administrator privileges"
 	return proc.Command("osascript", "-e", script).CombinedOutput()
 }
