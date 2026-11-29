@@ -82,7 +82,7 @@ make dev                # 开发模式（热重载）
 
 应用内置的 ffmpeg、yt-dlp 和 whisper-sidecar 可以通过 `aling-go tool` 调用，参数、标准输入输出和退出码都会原样透传，适合写脚本或配合管道使用。
 
-首次使用时，先注册 `aling-go` 命令（需要管理员授权，会在 `/usr/local/bin/aling-go` 创建软链）：
+首次使用时，先注册 `aling-go` 命令（会在 `PATH` 中的目录创建一个指向应用的软链）：
 
 ```bash
 /Applications/aling-go.app/Contents/MacOS/aling-go install-cli
@@ -100,11 +100,13 @@ aling-go uninstall-cli              # 撤销注册
 
 说明：
 
+- 软链优先放在 `/opt/homebrew/bin/aling-go`（Apple Silicon 的 Homebrew 目录属主为当前用户，无需管理员授权）；该目录不存在或写不进去时回退到 `/usr/local/bin/aling-go` 并申请管理员授权。Intel Mac 的 Homebrew 本身就装在 `/usr/local`，走的就是回退路径。
+- 旧版固定在 `/usr/local/bin/aling-go`。如果之前已经注册过，`install-cli` 会继续复用原位置，避免留下两条软链；想迁到 Homebrew 目录，先执行 `uninstall-cli` 再 `install-cli`。
 - `ffmpeg` / `yt-dlp` 优先使用 `PATH` 中的版本，找不到时回退到应用内置的 sidecar；`whisper` 只使用应用内置的 `whisper-sidecar`。
 - `whisper` 不会自动选择模型，需要按 whisper.cpp 的用法自行传 `-m <模型文件>`；模型通常位于 `~/Library/Application Support/com.aling-go/whisper-models/`。
 - `tool` 子命令不会启动 GUI 或打开数据库；不带参数运行 `aling-go` 仍会正常打开应用。
 - 如果应用不在 `/Applications/aling-go.app`，请把注册命令里的路径换成实际位置。
-- 如果 `/usr/local/bin/aling-go` 已存在且不是软链，`install-cli` 会拒绝覆盖；`uninstall-cli` 也只删除软链，不会动普通文件。
+- 如果目标路径已存在且不是软链，`install-cli` 会拒绝覆盖；`uninstall-cli` 也只删除软链，不会动普通文件。
 
 ## 构建
 

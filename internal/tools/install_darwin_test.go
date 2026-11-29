@@ -129,6 +129,24 @@ func TestInstallCLIAdminError(t *testing.T) {
 	}
 }
 
+// 免提权路径能在用户可写目录里真正创建软链。
+func TestInstallCLICreatesLinkWithoutAdmin(t *testing.T) {
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "real", "aling-go")
+	link := filepath.Join(dir, "aling-go")
+
+	msg, err := installCLIAt(link, exe, runUserScript)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(msg, link) {
+		t.Fatalf("注册结果未包含软链路径: %q", msg)
+	}
+	if target, err := os.Readlink(link); err != nil || target != exe {
+		t.Fatalf("软链目标 = %q, %v, want %q", target, err, exe)
+	}
+}
+
 // uninstall-cli 只删除软链，不能删除用户自己放的普通文件。
 func TestUninstallCLIRefusesNonSymlink(t *testing.T) {
 	dir := t.TempDir()
