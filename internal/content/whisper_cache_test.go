@@ -1,6 +1,7 @@
 package content
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -54,7 +55,7 @@ func TestWhisperWindowCacheRoundTripAndMissing(t *testing.T) {
 		t.Fatalf("after caching first window: missing = %d, want %d", len(got), len(windows)-1)
 	}
 
-	all := cache.all()
+	all := cache.all(windows)
 	if len(all) != 1 || all[0].Text != item.Text {
 		t.Fatalf("all = %v; want the cached item", all)
 	}
@@ -145,5 +146,44 @@ func TestWholeSubtitleCachePathMatchesLibraryService(t *testing.T) {
 	mediaID := "/video/a.mp4"
 	if got, want := wholeSubtitleCachePath(dir, mediaID), filepath.Join(dir, "subtitle-cache", md5Hash(mediaID)+".json"); got != want {
 		t.Fatalf("path = %s, want %s", got, want)
+	}
+}
+
+func TestWhisperWindowCacheAllSkipsWindowsOutsidePlan(t *testing.T) {
+	dir := t.TempDir()
+	sig := whisperCacheSignature{MediaID: "/video/a.mp4", Model: "m", Lang: "auto", Window: 25, Overlap: 3}
+	cache := newWhisperWindowCache(dir, sig)
+	planned := audioWindow{StartTime: 0, Duration: 25}
+	stray := audioWindow{StartTime: 50, Duration: 25}
+	if err := cache.save(planned, []SubtitleItem{{ID: 1, Text: "planned"}}); err != nil {
+		t.Fatal(err)
+	}
+	// 媒体时长变短或窗口计划变化后，超出当前计划的旧缓存不应再被读出。
+	if err := cache.save(stray, []SubtitleItem{{ID: 1, Text: "stray"}}); err != nil {
+		t.Fatal(err)
+	}
+	all := cache.all([]audioWindow{planned})
+	if len(all) != 1 || all[0].Text != "planned" {
+		t.Fatalf("all 应跳过不属于当前窗口计划的缓存, got %+v", all)
+	}
+}
+
+func TestWriteWholeSubtitleCacheCreatesDirAndLeavesNoTemp(t *testing.T) {
+	dir := t.TempDir()
+	mediaID := "/video/new.mp4"
+	// subtitle-cache 目录尚不存在时也应能写入（首次转录）。
+	writeWholeSubtitleCache(dir, mediaID, []SubtitleItem{{ID: 1, Text: "hello"}})
+
+	path := wholeSubtitleCachePath(dir, mediaID)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("读取整份字幕缓存失败: %v", err)
+	}
+	var got []SubtitleItem
+	if err := json.Unmarshal(data, &got); err != nil || len(got) != 1 || got[0].Text != "hello" {
+		t.Fatalf("缓存内容 = %s, err = %v", data, err)
+	}
+	if _, err := os.Stat(path + ".tmp"); !os.IsNotExist(err) {
+		t.Fatalf("写入完成后不应残留临时文件, stat err = %v", err)
 	}
 }

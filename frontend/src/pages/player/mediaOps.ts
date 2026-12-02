@@ -33,6 +33,8 @@ interface TranscriptionCallbacks {
   retranscribe?: boolean
   /** 快进重启时指定的播放头位置；缺省用 store 的 played */
   seekPosition?: number
+  /** 快进重启时保持暂停：暂停期间拖进度不应让新任务自动开跑 */
+  paused?: boolean
 }
 
 // 当前正在运行的转录 key。切换媒体或关闭文件时用它取消后端任务，
@@ -74,6 +76,7 @@ usePlayerStore.subscribe((state, prev) => {
       void startTranscription(cur.filePath, {
         setLabel: cur.setTranscriptionLabel,
         seekPosition: pendingSeekPosition,
+        paused: cur.transcriptionPaused,
       })
       pendingSeekPosition = -1
     }, 600)
@@ -96,7 +99,7 @@ export function cancelActiveTranscription(): void {
  */
 export async function startTranscription(
   filePath: string,
-  { setLabel, retranscribe = false, seekPosition }: TranscriptionCallbacks,
+  { setLabel, retranscribe = false, seekPosition, paused = false }: TranscriptionCallbacks,
 ): Promise<void> {
   const st = usePlayerStore.getState()
   // 播放头位置随分段转录传给后端：优先识别附近窗口，并用于计算滞后
@@ -142,6 +145,9 @@ export async function startTranscription(
     void window.api.cancelTranscription(activeTranscriptionKey)
   }
   activeTranscriptionKey = eventKey
+  // 暂停中快进重启时，新后端任务默认是运行态。等它真正注册并发出首个进度事件后
+  // 再补一次暂停，避免 RPC 早于 beginTask 到达而落空。最多放行当前窗口跑完。
+  let pausePending = paused
   // 每次启动递增序号：旧任务收尾时不得覆盖新任务的 transcribing 状态
   const runId = ++transcriptionRunId
   const ownsRun = () => runId === transcriptionRunId
@@ -157,10 +163,13 @@ export async function startTranscription(
   const cleanup = window.api.onWhisperProgress((d: WhisperProgress) => {
     // 后端新版本会带 key；空 key 来自老调用方（在线音轨下载），不过滤。
     if (!ownsRun() || (d.key && d.key !== eventKey)) return
+    if (pausePending) {
+      pausePending = false
+      void window.api.setTranscriptionPaused(eventKey, true)
+    }
     st.setTranscriptionProgress(d.progress)
     if (d.metrics) st.setTranscriptionMetrics(d.metrics)
     if (d.status === 'downloading') setLabel('下载音频')
-    if (d.status === 'preparing') setLabel('准备音频')
     if (d.status === 'transcribing') setLabel('转录中')
   })
   // 收尾后忽略迟到的增量/重置事件，避免 reset 覆盖刚写入的最终结果
@@ -224,7 +233,9 @@ export async function startTranscription(
   } finally {
     cleanup()
     incCleanup()
-    if (activeTranscriptionKey === eventKey) activeTranscriptionKey = ''
+    // 只有当前 run 才能注销 key：快进重启时新旧 run 共用同一个 eventKey，
+    // 旧 run 收尾若清空 key，会让新 run 之后的快进重启与关闭取消失效。
+    if (ownsRun() && activeTranscriptionKey === eventKey) activeTranscriptionKey = ''
     if (ownsRun()) {
       void window.api.setTranscriptionPaused(eventKey, false)
       st.setTranscribing(false)

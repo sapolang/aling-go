@@ -23,7 +23,7 @@ func findFFmpeg(dataDir string, logger *slog.Logger) string {
 	return p
 }
 
-func extractAudio(dataDir string, logger *slog.Logger, filePath string) string {
+func extractAudio(ctx context.Context, dataDir string, logger *slog.Logger, filePath string) string {
 	logger.Debug("extractAudio start", "filePath", filePath)
 	audioDir := filepath.Join(dataDir, "aling", "temp-audio")
 	_ = os.MkdirAll(audioDir, 0755)
@@ -40,7 +40,7 @@ func extractAudio(dataDir string, logger *slog.Logger, filePath string) string {
 		return outPath
 	}
 
-	cmd := proc.Command(ffmpeg, "-i", filePath, "-ar", "16000", "-ac", "1", "-sample_fmt", "s16", outPath)
+	cmd := proc.CommandContext(ctx, ffmpeg, "-i", filePath, "-ar", "16000", "-ac", "1", "-sample_fmt", "s16", outPath)
 	logger.Debug("extractAudio running", "cmd", cmd.String())
 	out, err := cmd.CombinedOutput()
 	logger.Debug("extractAudio output", "output", string(out))

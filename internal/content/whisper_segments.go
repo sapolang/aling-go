@@ -87,6 +87,23 @@ func (d *whisperDeduper) add(item SubtitleItem) bool {
 	return true
 }
 
+// len 返回当前已接受的条目数，用于回退时记录窗口开始前的进度。
+func (d *whisperDeduper) len() int {
+	return len(d.items)
+}
+
+// truncate 丢弃索引 n 之后新加入的条目。GPU 尝试失败、改用 CPU 重试前用它
+// 撤销当前窗口已推送的残留，避免两次识别结果混在一起。
+func (d *whisperDeduper) truncate(n int) {
+	if n < 0 {
+		n = 0
+	}
+	if n >= len(d.items) {
+		return
+	}
+	d.items = d.items[:n]
+}
+
 // snapshot 返回按开始时间排序、ID 连续编号的当前结果副本。
 func (d *whisperDeduper) snapshot() []SubtitleItem {
 	return mergeWindowItems(nil, d.items, d.tolerance)

@@ -134,7 +134,7 @@ func (s *WhisperService) Transcribe(filePath string) ([]SubtitleItem, error) {
 // 已缓存窗口直接复用，只识别未覆盖区间。
 func (s *WhisperService) TranscribeAt(filePath string, playPosition float64) ([]SubtitleItem, error) {
 	ctx, task := s.beginTask(filePath)
-	defer task.finish()
+	defer s.finishTask(task)
 	task.playPosition = playPosition
 	return s.transcribeSegmented(ctx, task, filePath, filePath, false)
 }
@@ -147,7 +147,7 @@ func (s *WhisperService) Retranscribe(filePath string) ([]SubtitleItem, error) {
 
 func (s *WhisperService) RetranscribeAt(filePath string, playPosition float64) ([]SubtitleItem, error) {
 	ctx, task := s.beginTask(filePath)
-	defer task.finish()
+	defer s.finishTask(task)
 	task.playPosition = playPosition
 	return s.transcribeSegmented(ctx, task, filePath, filePath, true)
 }
@@ -157,7 +157,7 @@ func (s *WhisperService) RetranscribeAt(filePath string, playPosition float64) (
 // 因此需要把原始标识作为 key 穿透下去。
 func (s *WhisperService) TranscribeWithKey(filePath, key string) ([]SubtitleItem, error) {
 	ctx, task := s.beginTask(key)
-	defer task.finish()
+	defer s.finishTask(task)
 	return s.transcribeFile(ctx, filePath, key, true)
 }
 
@@ -165,7 +165,7 @@ func (s *WhisperService) TranscribeWithKey(filePath, key string) ([]SubtitleItem
 // 跳过 extractAudio 的再次解码与临时缓存。调用方需保证 WAV 格式符合要求。
 func (s *WhisperService) TranscribePreparedWav(wavPath, key string) ([]SubtitleItem, error) {
 	ctx, task := s.beginTask(key)
-	defer task.finish()
+	defer s.finishTask(task)
 	return s.transcribeFile(ctx, wavPath, key, false)
 }
 
@@ -210,8 +210,15 @@ func (s *WhisperService) beginTask(key string) (context.Context, *whisperTask) {
 	return ctx, task
 }
 
-func (t *whisperTask) finish() {
+// finishTask 取消任务并从注册表移除。只有当前任务仍占用该 key 时才删除，
+// 避免旧任务收尾时注销新任务的注册。
+func (s *WhisperService) finishTask(t *whisperTask) {
 	t.cancel()
+	s.tasksMu.Lock()
+	if s.tasks[t.key] == t {
+		delete(s.tasks, t.key)
+	}
+	s.tasksMu.Unlock()
 }
 
 // waitIfPaused 在窗口边界等待恢复；取消优先于暂停，保证切媒体时能立即退出。
@@ -270,7 +277,7 @@ func (s *WhisperService) transcribeSegmented(ctx context.Context, task *whisperT
 	// 先用缓存字幕充实 deduper：重复转录/断点恢复时，界面能立即拿到已识别内容。
 	// 缓存命中不计入首段延迟——那个指标衡量的是本次真实识别的出字速度。
 	deduper := newWhisperDeduper(0.2)
-	for _, item := range cache.all() {
+	for _, item := range cache.all(windows) {
 		deduper.add(item)
 	}
 	cached := deduper.snapshot()
@@ -330,9 +337,12 @@ func (s *WhisperService) transcribeSegmented(ctx context.Context, task *whisperT
 		}
 		s.emitProgress(key, i*100/len(pending), "transcribing", ptrMetrics(stats.snapshot(stage, recognizedUntil, task.playPosition)))
 
-		// GPU 失败重试前要丢掉已推送的增量，并把前面窗口的结果补回去，
-		// 否则 GPU/CPU 两次结果会在前端短暂混在一起。
+		// GPU 失败重试前要丢掉当前窗口已推送的增量，并把前面窗口的结果补回去，
+		// 否则 GPU/CPU 两次结果会在前端短暂混在一起。before 在本窗口开始识别前记录，
+		// truncate 只撤销本窗口的残留，保留之前窗口与前序缓存的内容。
+		before := deduper.len()
 		onReset := func() {
+			deduper.truncate(before)
 			s.emitSegments(key, nil, true)
 			if snapshot := deduper.snapshot(); len(snapshot) > 0 {
 				s.emitSegments(key, snapshot, false)
@@ -415,7 +425,7 @@ func (s *WhisperService) transcribeFile(ctx context.Context, filePath, key strin
 	wavPath := filePath
 	decodeFailed := false
 	if extract {
-		wavPath = extractAudio(s.dataDir, s.app.Logger, filePath)
+		wavPath = extractAudio(ctx, s.dataDir, s.app.Logger, filePath)
 		s.app.Logger.Debug("Transcribe wavPath", "wavPath", wavPath)
 		// ffmpeg 解不出音频时仍把原文件交给 whisper 试一次（来源本身可能就是 16kHz WAV），
 		// 但要记下这个前提：失败时原因多半是解码而不是识别。

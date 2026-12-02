@@ -130,6 +130,33 @@ func TestShiftWhisperItems(t *testing.T) {
 	}
 }
 
+func TestWhisperDeduperTruncateDropsFailedAttemptItems(t *testing.T) {
+	d := newWhisperDeduper(0.2)
+	if !d.add(SubtitleItem{StartTime: 1, EndTime: 2, Text: "prior"}) {
+		t.Fatal("前一窗口的句子应被接受")
+	}
+	// GPU 尝试在失败前已经流式产出了当前窗口的部分句子。
+	before := d.len()
+	if !d.add(SubtitleItem{StartTime: 22, EndTime: 24, Text: "gpu partial"}) {
+		t.Fatal("当前窗口的首句应被接受")
+	}
+
+	// 回退到 CPU 前应把这些残留丢掉，避免两种识别结果混在一起。
+	d.truncate(before)
+	snapshot := d.snapshot()
+	if len(snapshot) != 1 || snapshot[0].Text != "prior" {
+		t.Fatalf("truncate 后应只保留当前窗口之前的条目, got %+v", snapshot)
+	}
+
+	// 丢弃后 CPU 产出的同一句必须能重新加入，否则会被误判为重复而丢失。
+	if !d.add(SubtitleItem{StartTime: 22, EndTime: 24, Text: "gpu partial"}) {
+		t.Fatal("truncate 后同一句应可重新加入")
+	}
+	if d.len() != 2 {
+		t.Fatalf("重新加入后 len = %d, want 2", d.len())
+	}
+}
+
 func TestWhisperDeduperDeduplicatesAcrossWindows(t *testing.T) {
 	d := newWhisperDeduper(0.2)
 	if !d.add(SubtitleItem{StartTime: 20, EndTime: 24, Text: "hello"}) {

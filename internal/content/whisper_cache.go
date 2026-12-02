@@ -130,26 +130,16 @@ func (c *whisperWindowCache) clear() {
 	_ = os.RemoveAll(c.dir)
 }
 
-// all 合并该媒体、当前签名下的全部窗口缓存，按绝对时间排序去重。
-func (c *whisperWindowCache) all() []SubtitleItem {
-	entries, err := os.ReadDir(c.dir)
-	if err != nil {
-		return nil
-	}
+// all 合并当前窗口计划内、当前签名下的窗口缓存，按绝对时间排序去重。
+// 只读取 windows 里的窗口，避免媒体时长或窗口边界变化后把超出范围的旧缓存带进结果。
+func (c *whisperWindowCache) all(windows []audioWindow) []SubtitleItem {
 	var items []SubtitleItem
-	for _, entry := range entries {
-		if entry.IsDir() || filepath.Ext(entry.Name()) != ".json" {
+	for _, win := range windows {
+		cached, ok := c.load(win)
+		if !ok {
 			continue
 		}
-		data, err := os.ReadFile(filepath.Join(c.dir, entry.Name()))
-		if err != nil {
-			continue
-		}
-		var f whisperWindowCacheFile
-		if err := json.Unmarshal(data, &f); err != nil || f.Model != c.sig.Model || f.Lang != c.sig.Lang || f.Items == nil {
-			continue
-		}
-		items = append(items, f.Items...)
+		items = append(items, cached...)
 	}
 	if len(items) == 0 {
 		return nil
@@ -170,7 +160,16 @@ func writeWholeSubtitleCache(dataDir, mediaID string, items []SubtitleItem) {
 	if err != nil {
 		return
 	}
-	_ = os.WriteFile(wholeSubtitleCachePath(dataDir, mediaID), data, 0644)
+	path := wholeSubtitleCachePath(dataDir, mediaID)
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		return
+	}
+	// 先写临时文件再重命名，避免中途退出把整份缓存写成半截 JSON。
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0644); err != nil {
+		return
+	}
+	_ = os.Rename(tmp, path)
 }
 
 // orderWindowsByPosition 把窗口按与播放头的距离排序：先识别播放头附近的窗口，

@@ -52,6 +52,7 @@ interface TranscriptPanelProps {
     firstSegmentDelay: number
     realtimeRate: number
     lagSeconds: number
+    recognizedUntil: number
     cacheHits: number
     cacheMisses: number
   } | null
@@ -88,6 +89,12 @@ export default function TranscriptPanel({
 }: TranscriptPanelProps) {
   const subtitles = usePlayerStore((s) => s.subtitles)
   const played = usePlayerStore((s) => s.played)
+  // 后端的 lagSeconds 只按转录启动时的播放头计算，正常播放时不随进度增长。
+  // 这里用当前播放位置和已识别截止点实时重算，才能反映真实滞后。
+  const liveLag =
+    transcriptionMetrics && played > transcriptionMetrics.recognizedUntil
+      ? played - transcriptionMetrics.recognizedUntil
+      : 0
   const subtitleOffset = usePlayerStore((s) => s.subtitleOffset)
   const fontScale = usePlayerStore((s) => s.subtitleFontScale)
   const displayMode = usePlayerStore((s) => s.subtitleDisplayMode)
@@ -234,9 +241,7 @@ export default function TranscriptPanel({
                   ? STAGE_LABEL[transcriptionMetrics.stage] || transcribingLabel
                   : transcribingLabel}
                 {transcriptionProgress >= 0 ? ` ${transcriptionProgress}%` : ''}
-                {transcriptionMetrics && transcriptionMetrics.lagSeconds >= 10
-                  ? ` · 滞后 ${Math.round(transcriptionMetrics.lagSeconds)}s`
-                  : ''}
+                {liveLag >= 10 ? ` · 滞后 ${Math.round(liveLag)}s` : ''}
               </span>
               {transcriptionMetrics && (
                 <button
@@ -411,9 +416,7 @@ export default function TranscriptPanel({
                 transcriptionMetrics.cacheHits > 0
                   ? `缓存命中 ${transcriptionMetrics.cacheHits} 窗`
                   : '',
-                transcriptionMetrics.lagSeconds >= 10
-                  ? `已滞后 ${Math.round(transcriptionMetrics.lagSeconds)}s，可暂停排队窗口`
-                  : '',
+                liveLag >= 10 ? `已滞后 ${Math.round(liveLag)}s，可暂停排队窗口` : '',
               ]
                 .filter(Boolean)
                 .join(' · ')

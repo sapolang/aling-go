@@ -224,7 +224,7 @@ func TestCleanupTemporaryRemovesLeftovers(t *testing.T) {
 	writeCacheFile(t, filepath.Join(dataDir, "aling", "temp-audio", "windows"), "win.wav", 10)
 
 	if removed := s.cleanupTemporary(); removed != 5 {
-		t.Fatalf("清理数量 = %d, want 4", removed)
+		t.Fatalf("清理数量 = %d, want 5", removed)
 	}
 	if _, err := os.Stat(filepath.Join(dataDir, "whisper-models", "ggml-base.bin")); err != nil {
 		t.Fatalf("模型文件不应被删除: %v", err)
