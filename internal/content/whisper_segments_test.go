@@ -167,3 +167,38 @@ func TestParseFFmpegDuration(t *testing.T) {
 		t.Fatal("无 Duration 字段时不应成功")
 	}
 }
+
+func TestContinuousCoveredUntil(t *testing.T) {
+	windows := planWhisperWindows(100, 25, 5) // 0,20,40,60,80 起点的窗口
+	if len(windows) != 5 {
+		t.Fatalf("窗口数 = %d, want 5", len(windows))
+	}
+	cov := func(idxs ...int) map[float64]bool {
+		m := make(map[float64]bool)
+		for _, i := range idxs {
+			m[windows[i].StartTime] = true
+		}
+		return m
+	}
+
+	// 播放头所在窗口未覆盖：截止点就是该窗口起点，滞后 = 播放头 - 起点。
+	if got := continuousCoveredUntil(windows, cov(0, 1), 45); math.Abs(got-40) > 1e-6 {
+		t.Fatalf("未覆盖窗口截止点 = %v, want 40", got)
+	}
+	// 从播放头向后连续覆盖：取连续性末端。
+	if got := continuousCoveredUntil(windows, cov(0, 1, 2, 3), 25); math.Abs(got-85) > 1e-6 {
+		t.Fatalf("连续覆盖末端 = %v, want 85", got)
+	}
+	// 中间有空洞：只算到空洞前，不能因为更远的窗口已缓存就报零滞后。
+	if got := continuousCoveredUntil(windows, cov(0, 1, 3), 25); math.Abs(got-45) > 1e-6 {
+		t.Fatalf("空洞后截止点 = %v, want 45", got)
+	}
+	// 播放头超出媒体末端时夹到最后一个窗口。
+	if got := continuousCoveredUntil(windows, cov(4), 999); math.Abs(got-100) > 1e-6 {
+		t.Fatalf("超出末端截止点 = %v, want 100", got)
+	}
+	// 无窗口时返回 0。
+	if got := continuousCoveredUntil(nil, map[float64]bool{}, 10); got != 0 {
+		t.Fatalf("空窗口 = %v, want 0", got)
+	}
+}

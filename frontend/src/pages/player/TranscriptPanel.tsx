@@ -14,6 +14,7 @@ import {
   FileDown,
   Loader2,
   MoreHorizontal,
+  Play,
   RotateCcw,
   X as XIcon,
 } from 'lucide-react'
@@ -343,6 +344,15 @@ export default function TranscriptPanel({
                 </div>
                 {subtitles.length > 0 && (
                   <div className="pp-menu-section">
+                    <button
+                      className="pp-menu-item"
+                      onClick={() => {
+                        setShowSubMenu(false)
+                        onTranscribe()
+                      }}
+                    >
+                      <Play className="h-3.5 w-3.5" /> 继续转录
+                    </button>
                     <button
                       className="pp-menu-item"
                       onClick={() => {

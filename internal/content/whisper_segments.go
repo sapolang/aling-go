@@ -104,6 +104,43 @@ func sameWhisperItem(a, b SubtitleItem, tolerance float64) bool {
 	return diff <= tolerance
 }
 
+// continuousCoveredUntil 返回从 playPosition 起「连续已缓存」区间的末端。
+// 滞后指标要衡量播放头能否连续播放出字幕：用「最远覆盖点」会把结尾已缓存、
+// 中间还有空洞的情况算成零滞后，用户实际还是会等字幕。
+// covered 以窗口起点为键，窗口起点由 planWhisperWindows 保证唯一。
+func continuousCoveredUntil(windows []audioWindow, covered map[float64]bool, playPosition float64) float64 {
+	if len(windows) == 0 {
+		return 0
+	}
+	idx := -1
+	for i, win := range windows {
+		if playPosition >= win.StartTime && playPosition < win.StartTime+win.Duration {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		// 播放头落在媒体范围外时夹到首/尾窗口，避免返回 0 让滞后虚高。
+		last := windows[len(windows)-1]
+		if playPosition >= last.StartTime+last.Duration {
+			idx = len(windows) - 1
+		} else {
+			idx = 0
+		}
+	}
+	if !covered[windows[idx].StartTime] {
+		return windows[idx].StartTime
+	}
+	until := windows[idx].StartTime + windows[idx].Duration
+	for i := idx + 1; i < len(windows); i++ {
+		if !covered[windows[i].StartTime] {
+			break
+		}
+		until = windows[i].StartTime + windows[i].Duration
+	}
+	return until
+}
+
 // shiftWhisperItems 把窗口内的相对时间戳换算成媒体中的绝对时间戳。
 func shiftWhisperItems(items []SubtitleItem, offset float64) []SubtitleItem {
 	shifted := make([]SubtitleItem, len(items))

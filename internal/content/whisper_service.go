@@ -286,6 +286,18 @@ func (s *WhisperService) transcribeSegmented(ctx context.Context, task *whisperT
 	// 快进启动：优先识别播放头附近窗口；缓存命中的窗口已经是「识别完」的状态。
 	pending = orderWindowsByPosition(pending, task.playPosition)
 
+	// covered 以窗口起点记录已识别（含缓存命中）的窗口，用于计算播放头处的真实滞后。
+	covered := make(map[float64]bool, len(windows))
+	pendingStarts := make(map[float64]bool, len(pending))
+	for _, win := range pending {
+		pendingStarts[win.StartTime] = true
+	}
+	for _, win := range windows {
+		if !pendingStarts[win.StartTime] {
+			covered[win.StartTime] = true
+		}
+	}
+
 	stage := whisperStageLoading
 	if len(cached) > 0 {
 		stage = whisperStageStreaming
@@ -293,8 +305,7 @@ func (s *WhisperService) transcribeSegmented(ctx context.Context, task *whisperT
 	emit := func(progress int, recognizedUntil float64) {
 		s.emitProgress(key, progress, "transcribing", ptrMetrics(stats.snapshot(stage, recognizedUntil, task.playPosition)))
 	}
-	// 已完成窗口的最远时间末端；缓存命中的窗口也算已覆盖。
-	recognizedUntil := cacheCoveredUntil(cache, windows)
+	recognizedUntil := continuousCoveredUntil(windows, covered, task.playPosition)
 	emit(0, recognizedUntil)
 
 	for i, win := range pending {
@@ -327,7 +338,20 @@ func (s *WhisperService) transcribeSegmented(ctx context.Context, task *whisperT
 				s.emitSegments(key, snapshot, false)
 			}
 		}
-		opts := whisperRunOptions{Key: key, Offset: win.StartTime, Deduper: deduper, OnFirstSegment: stats.markFirstSegment}
+		// 当前窗口在整体进度里占的区间：窗口内百分比按此区间线性映射。
+		winFrom := i * 100 / len(pending)
+		winTo := (i + 1) * 100 / len(pending)
+		opts := whisperRunOptions{
+			Key: key, Offset: win.StartTime, Deduper: deduper, OnFirstSegment: stats.markFirstSegment,
+			MapProgress: func(p int) int {
+				if p < 0 {
+					p = 0
+				} else if p > 100 {
+					p = 100
+				}
+				return winFrom + p*(winTo-winFrom)/100
+			},
+		}
 		recognizeStart := time.Now()
 		items, err := s.runWhisperWithFallback(ctx, wavPath, opts, onReset)
 		_ = os.Remove(wavPath)
@@ -341,9 +365,8 @@ func (s *WhisperService) transcribeSegmented(ctx context.Context, task *whisperT
 		if err := cache.save(win, items); err != nil {
 			s.app.Logger.Warn("save whisper window cache", "error", err, "start", win.StartTime)
 		}
-		if end := win.StartTime + win.Duration; end > recognizedUntil {
-			recognizedUntil = end
-		}
+		covered[win.StartTime] = true
+		recognizedUntil = continuousCoveredUntil(windows, covered, task.playPosition)
 		snapshot := deduper.snapshot()
 		writeWholeSubtitleCache(s.dataDir, filePath, snapshot)
 		stage = whisperStageStreaming
@@ -362,20 +385,6 @@ func (s *WhisperService) emitSegments(key string, items []SubtitleItem, reset bo
 }
 
 func ptrMetrics(m whisperMetrics) *whisperMetrics { return &m }
-
-// cacheCoveredUntil 返回已缓存窗口覆盖到的最远媒体时间点。
-// 快进时窗口识别顺序会变，取最远末端而不是最后一个，保证截止时间不倒退。
-func cacheCoveredUntil(cache *whisperWindowCache, windows []audioWindow) float64 {
-	var until float64
-	for _, win := range windows {
-		if _, ok := cache.load(win); ok {
-			if end := win.StartTime + win.Duration; end > until {
-				until = end
-			}
-		}
-	}
-	return until
-}
 
 // runWhisperWithFallback 先尝试 GPU，失败则改用 CPU 重试。
 // offset 是窗口在媒体中的绝对起点，用于把窗口内时间戳换算为绝对时间。
@@ -472,6 +481,9 @@ type whisperRunOptions struct {
 	Offset         float64
 	Deduper        *whisperDeduper
 	OnFirstSegment func()
+	// MapProgress 把 whisper 的窗口内百分比映射到整体进度（分段流水线用）；
+	// nil 时原样透传，整文件转录保持 0-100 的原始语义。
+	MapProgress func(int) int
 }
 
 // runWhisper 执行一次 whisper-sidecar，key 用于事件分发。
@@ -534,6 +546,11 @@ func (s *WhisperService) runWhisper(ctx context.Context, wavPath string, opts wh
 						pct := strings.TrimSuffix(p, "%")
 						var prog int
 						if _, err := fmt.Sscanf(pct, "%d", &prog); err == nil {
+							// 分段模式下 whisper 的 0-100 是「当前窗口内」的进度，
+							// 直接下发会和窗口级整体进度互相覆盖，导致界面百分比来回跳。
+							if opts.MapProgress != nil {
+								prog = opts.MapProgress(prog)
+							}
 							s.app.Event.Emit("whisper:progress",
 								whisperProgress{
 									Progress: prog,
