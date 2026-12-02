@@ -132,6 +132,9 @@ import {
 
 import {
   Transcribe,
+  TranscribeAt,
+  RetranscribeAt,
+  SetTranscriptionPaused,
   CancelTranscription,
   WhisperStatus,
   DownloadWhisperModel,
@@ -207,6 +210,11 @@ export function initBridge(): void {
     extendedStats: () => GetExtendedStats(),
 
     whisperTranscribe: (filePath: string) => Transcribe(filePath).then((subs) => subs ?? []),
+    whisperTranscribeAt: (filePath: string, playPosition: number) =>
+      TranscribeAt(filePath, playPosition).then((subs) => subs ?? []),
+    whisperRetranscribe: (filePath: string, playPosition: number) =>
+      RetranscribeAt(filePath, playPosition).then((subs) => subs ?? []),
+    setTranscriptionPaused: (key: string, paused: boolean) => SetTranscriptionPaused(key, paused),
     cancelTranscription: (key: string) => CancelTranscription(key),
     whisperStatus: () => WhisperStatus(),
     downloadWhisperModel: (modelName: string) => DownloadWhisperModel(modelName),

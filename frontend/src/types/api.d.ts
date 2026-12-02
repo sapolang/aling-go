@@ -150,12 +150,32 @@ export type PlatformSubtitleCue = SubtitleCue
 export type PlatformSubtitleResult = PlatformSubtitlesResult
 export type FeedActionResult = ActionResult
 
+/** whisper 分段识别的阶段与性能指标，随 progress 事件下发 */
+export interface WhisperMetrics {
+  /** loading / first / streaming */
+  stage: string
+  /** 首批字幕延迟（毫秒），0 表示尚未产出 */
+  firstSegmentDelay: number
+  audioPrepareMs: number
+  windowRecognizeMs: number
+  /** 实时倍率：>1 表示快于实时 */
+  realtimeRate: number
+  /** 播放头超过已识别截止点的秒数 */
+  lagSeconds: number
+  /** 已识别到的媒体时间点（秒） */
+  recognizedUntil: number
+  cacheHits: number
+  cacheMisses: number
+}
+
 /** whisper:progress 事件载荷，不属于 Wails 生成模型 */
 export interface WhisperProgress {
   progress: number
   status: string
   /** 对应字幕事件 key；空字符串表示老版本后端，不做过滤 */
   key?: string
+  /** 分段识别才携带；整文件/平台转录无此字段 */
+  metrics?: WhisperMetrics
 }
 
 /** whisper:segments 事件载荷：后端 stdout 解析到的增量字幕 */
@@ -201,6 +221,11 @@ export interface ElectronAPI {
   extendedStats: () => Promise<ExtendedStats>
 
   whisperTranscribe: (filePath: string) => Promise<SubtitleItem[]>
+  /** 带播放头位置的分段转录：优先识别播放头附近窗口 */
+  whisperTranscribeAt: (filePath: string, playPosition: number) => Promise<SubtitleItem[]>
+  /** 显式覆盖：忽略窗口缓存重新转录 */
+  whisperRetranscribe: (filePath: string, playPosition: number) => Promise<SubtitleItem[]>
+  setTranscriptionPaused: (key: string, paused: boolean) => Promise<void>
   cancelTranscription: (key: string) => Promise<void>
   whisperStatus: () => Promise<WhisperStatus>
   downloadWhisperModel: (modelName: string) => Promise<void>

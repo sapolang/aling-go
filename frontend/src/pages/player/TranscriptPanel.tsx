@@ -42,10 +42,27 @@ interface TranscriptPanelProps {
   onTranscribe: () => void
   onExport: () => void
   onRetranscribe: () => void
+  onTogglePause: () => void
   transcribing: boolean
   transcribingLabel: string
   transcriptionProgress: number
+  transcriptionMetrics: {
+    stage: string
+    firstSegmentDelay: number
+    realtimeRate: number
+    lagSeconds: number
+    cacheHits: number
+    cacheMisses: number
+  } | null
+  transcriptionPaused: boolean
   renderWords: (text: string, sentence: string, keyPrefix: string) => ReactNode
+}
+
+/** 把后端阶段映射成用户可读文案 */
+const STAGE_LABEL: Record<string, string> = {
+  loading: '准备音频',
+  first: '识别首段',
+  streaming: '持续识别',
 }
 
 /** 右侧字幕面板：头部菜单、自动跟随、拖选成段循环与字幕列表 */
@@ -60,9 +77,12 @@ export default function TranscriptPanel({
   onTranscribe,
   onExport,
   onRetranscribe,
+  onTogglePause,
   transcribing,
   transcribingLabel,
   transcriptionProgress,
+  transcriptionMetrics,
+  transcriptionPaused,
   renderWords,
 }: TranscriptPanelProps) {
   const subtitles = usePlayerStore((s) => s.subtitles)
@@ -197,12 +217,37 @@ export default function TranscriptPanel({
             <span className="pp-transcript-count">{displaySubtitles.length}</span>
           )}
           {transcribing && (
-            <span className="pp-transcribing-chip" role="status">
-              <Loader2 className="h-3 w-3 animate-spin" />
+            <span
+              className="pp-transcribing-chip"
+              role="status"
+              title={
+                transcriptionMetrics
+                  ? `实时倍率 ${transcriptionMetrics.realtimeRate.toFixed(1)}x · 缓存命中 ${transcriptionMetrics.cacheHits} 窗`
+                  : undefined
+              }
+            >
+              <Loader2 className={`h-3 w-3 ${transcriptionPaused ? '' : 'animate-spin'}`} />
               <span className="pp-transcribing-text">
-                Whisper {transcribingLabel}
+                Whisper{' '}
+                {transcriptionMetrics?.stage
+                  ? STAGE_LABEL[transcriptionMetrics.stage] || transcribingLabel
+                  : transcribingLabel}
                 {transcriptionProgress >= 0 ? ` ${transcriptionProgress}%` : ''}
+                {transcriptionMetrics && transcriptionMetrics.lagSeconds >= 10
+                  ? ` · 滞后 ${Math.round(transcriptionMetrics.lagSeconds)}s`
+                  : ''}
               </span>
+              {transcriptionMetrics && (
+                <button
+                  type="button"
+                  className="pp-transcript-pause-btn"
+                  onClick={onTogglePause}
+                  title={transcriptionPaused ? '继续识别排队窗口' : '暂停排队窗口'}
+                  aria-label={transcriptionPaused ? '继续转录' : '暂停转录'}
+                >
+                  {transcriptionPaused ? '继续' : '暂停'}
+                </button>
+              )}
             </span>
           )}
         </div>
@@ -344,6 +389,26 @@ export default function TranscriptPanel({
         transcribing={transcribing}
         transcribingLabel={transcribingLabel}
         transcriptionProgress={transcriptionProgress}
+        transcriptionDetail={
+          transcriptionMetrics
+            ? [
+                transcriptionMetrics.firstSegmentDelay > 0
+                  ? `首段 ${(transcriptionMetrics.firstSegmentDelay / 1000).toFixed(1)}s`
+                  : '',
+                transcriptionMetrics.realtimeRate > 0
+                  ? `实时 ${transcriptionMetrics.realtimeRate.toFixed(1)}x`
+                  : '',
+                transcriptionMetrics.cacheHits > 0
+                  ? `缓存命中 ${transcriptionMetrics.cacheHits} 窗`
+                  : '',
+                transcriptionMetrics.lagSeconds >= 10
+                  ? `已滞后 ${Math.round(transcriptionMetrics.lagSeconds)}s，可暂停排队窗口`
+                  : '',
+              ]
+                .filter(Boolean)
+                .join(' · ')
+            : undefined
+        }
         onShowAllSubtitles={() => usePlayerStore.getState().setSubtitleDisplayMode('all')}
         renderText={renderText}
       />
