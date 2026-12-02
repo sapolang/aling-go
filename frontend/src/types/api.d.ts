@@ -154,6 +154,8 @@ export type FeedActionResult = ActionResult
 export interface WhisperProgress {
   progress: number
   status: string
+  /** 对应字幕事件 key；空字符串表示老版本后端，不做过滤 */
+  key?: string
 }
 
 /** whisper:segments 事件载荷：后端 stdout 解析到的增量字幕 */
@@ -199,6 +201,7 @@ export interface ElectronAPI {
   extendedStats: () => Promise<ExtendedStats>
 
   whisperTranscribe: (filePath: string) => Promise<SubtitleItem[]>
+  cancelTranscription: (key: string) => Promise<void>
   whisperStatus: () => Promise<WhisperStatus>
   downloadWhisperModel: (modelName: string) => Promise<void>
   setWhisperModel: (name: string) => Promise<void>

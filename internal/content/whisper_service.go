@@ -25,6 +25,9 @@ import (
 type whisperProgress struct {
 	Progress int    `json:"progress"`
 	Status   string `json:"status"`
+	// Key 对应字幕事件的 key，供前端过滤切换媒体后的旧任务进度。
+	// 老调用方可能不传，前端应把空 key 视为不过滤。
+	Key string `json:"key,omitempty"`
 }
 
 var whisperModels = []struct {
@@ -73,6 +76,14 @@ type WhisperService struct {
 	dlActive    bool
 	dlProgress  int
 	dlModel     string
+
+	// tasks 按事件 key 记录正在运行的转录，用于切换媒体/重新转录时取消旧任务。
+	tasksMu sync.Mutex
+	tasks   map[string]*whisperTask
+}
+
+type whisperTask struct {
+	cancel context.CancelFunc
 }
 
 func NewWhisperService(app *application.App, dataDir string, store *config.Store) *WhisperService {
@@ -101,34 +112,153 @@ func (s *WhisperService) ServiceShutdown() error { return nil }
 
 // --- Transcribe ---
 
-// Transcribe 转录本地文件，增量事件的 key 为文件路径（供前端过滤）。
+// Transcribe 转录本地文件。本地媒体走分段流水线：首段优先、按窗口识别、重叠去重；
+// 无法取得时长时回退到整文件转录。增量事件的 key 为文件路径（供前端过滤）。
 //
 // 失败时返回 error：Wails 会把绑定方法的 error 变成前端 promise 的 reject，
 // 这是失败原因唯一能到达界面的通道 —— 发布版不写日志，Windows 上也没有控制台，
 // 只记日志会让“转录失败”和“没识别到语音”在界面上完全一样。
 func (s *WhisperService) Transcribe(filePath string) ([]SubtitleItem, error) {
-	return s.transcribeWithKey(filePath, filePath)
+	ctx, finish := s.beginTask(filePath)
+	defer finish()
+	return s.transcribeSegmented(ctx, filePath, filePath)
 }
 
 // TranscribeWithKey 转录文件，但用自定义 key 作为事件标识。
 // 播客/在线视频等场景下，实际转的是临时 WAV 文件，但前端用原始 URL 过滤事件，
 // 因此需要把原始标识作为 key 穿透下去。
 func (s *WhisperService) TranscribeWithKey(filePath, key string) ([]SubtitleItem, error) {
-	return s.transcribeFile(filePath, key, true)
+	ctx, finish := s.beginTask(key)
+	defer finish()
+	return s.transcribeFile(ctx, filePath, key, true)
 }
 
 // TranscribePreparedWav 转录已经按 Whisper 要求转好的 16kHz 单声道 WAV，
 // 跳过 extractAudio 的再次解码与临时缓存。调用方需保证 WAV 格式符合要求。
 func (s *WhisperService) TranscribePreparedWav(wavPath, key string) ([]SubtitleItem, error) {
-	return s.transcribeFile(wavPath, key, false)
+	ctx, finish := s.beginTask(key)
+	defer finish()
+	return s.transcribeFile(ctx, wavPath, key, false)
 }
 
-func (s *WhisperService) transcribeWithKey(filePath, key string) ([]SubtitleItem, error) {
-	return s.transcribeFile(filePath, key, true)
+// CancelTranscription 取消指定 key 的转录任务。Wails 绑定暴露给前端，
+// 切换媒体/关闭文件时调用，真正终止后端的 ffmpeg 与 whisper 子进程。
+func (s *WhisperService) CancelTranscription(key string) {
+	s.tasksMu.Lock()
+	task := s.tasks[key]
+	s.tasksMu.Unlock()
+	if task != nil {
+		s.app.Logger.Debug("CancelTranscription", "key", key)
+		task.cancel()
+	}
 }
 
-// transcribeFile 转录文件；extract 为 true 时先用 ffmpeg 解出 16kHz 单声道 WAV。
-func (s *WhisperService) transcribeFile(filePath, key string, extract bool) ([]SubtitleItem, error) {
+// beginTask 注册当前任务；同一 key 的旧任务会被取消，避免两个转录同时写字幕。
+// 返回的 finish 只在任务仍是当前任务时注销，防止旧任务清理掉新任务的注册。
+func (s *WhisperService) beginTask(key string) (context.Context, func()) {
+	s.tasksMu.Lock()
+	if prev := s.tasks[key]; prev != nil {
+		prev.cancel()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	task := &whisperTask{cancel: cancel}
+	if s.tasks == nil {
+		s.tasks = make(map[string]*whisperTask)
+	}
+	s.tasks[key] = task
+	s.tasksMu.Unlock()
+
+	return ctx, func() {
+		s.tasksMu.Lock()
+		if s.tasks[key] == task {
+			delete(s.tasks, key)
+		}
+		s.tasksMu.Unlock()
+		cancel()
+	}
+}
+
+// emitProgress 发送带 key 的进度事件；没有 app 的测试实例直接跳过。
+func (s *WhisperService) emitProgress(key string, progress int, status string) {
+	if s.app == nil || s.app.Event == nil {
+		return
+	}
+	s.app.Event.Emit("whisper:progress", whisperProgress{Key: key, Progress: progress, Status: status})
+}
+
+// transcribeSegmented 按窗口识别本地媒体。窗口按覆盖顺序处理，不排队等待整份解码；
+// 相邻窗口的重叠区间按绝对时间戳去重。时长探测失败时回退到整文件转录。
+func (s *WhisperService) transcribeSegmented(ctx context.Context, filePath, key string) ([]SubtitleItem, error) {
+	s.app.Logger.Debug("Transcribe segmented", "filePath", filePath, "key", key)
+	duration, ok := probeMediaDuration(ctx, s.dataDir, s.app.Logger, filePath)
+	windows := planWhisperWindows(duration, whisperWindowDuration, whisperWindowOverlap)
+	if !ok || len(windows) == 0 {
+		s.app.Logger.Debug("Transcribe segmented fallback to whole file", "duration", duration)
+		return s.transcribeFile(ctx, filePath, key, true)
+	}
+	defer cleanAudioWindows(s.dataDir, filePath)
+
+	deduper := newWhisperDeduper(0.2)
+	for i, win := range windows {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		s.emitProgress(key, i*100/len(windows), "preparing")
+		wavPath, err := extractAudioWindow(ctx, s.dataDir, s.app.Logger, filePath, win)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			return nil, s.transcriptionError(err, true)
+		}
+		// GPU 失败重试前要丢掉已推送的增量，并把前面窗口的结果补回去，
+		// 否则 GPU/CPU 两次结果会在前端短暂混在一起。
+		onReset := func() {
+			s.app.Event.Emit("whisper:segments", whisperSegmentsEvent{Key: key, Reset: true})
+			if snapshot := deduper.snapshot(); len(snapshot) > 0 {
+				s.app.Event.Emit("whisper:segments", whisperSegmentsEvent{Key: key, Items: snapshot})
+			}
+		}
+		s.emitProgress(key, i*100/len(windows), "transcribing")
+		opts := whisperRunOptions{Key: key, Offset: win.StartTime, Deduper: deduper}
+		_, err = s.runWhisperWithFallback(ctx, wavPath, opts, onReset)
+		_ = os.Remove(wavPath)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			return nil, s.transcriptionError(err, false)
+		}
+		s.emitProgress(key, (i+1)*100/len(windows), "transcribing")
+	}
+	return deduper.snapshot(), nil
+}
+
+// runWhisperWithFallback 先尝试 GPU，失败则改用 CPU 重试。
+// offset 是窗口在媒体中的绝对起点，用于把窗口内时间戳换算为绝对时间。
+func (s *WhisperService) runWhisperWithFallback(ctx context.Context, wavPath string, opts whisperRunOptions, onReset func()) ([]SubtitleItem, error) {
+	if s.gpuDisabled.Load() {
+		return s.runWhisper(ctx, wavPath, opts, "-ng")
+	}
+	items, err := s.runWhisper(ctx, wavPath, opts)
+	if err == nil {
+		return items, nil
+	}
+	if ctx.Err() != nil {
+		return nil, err
+	}
+	s.app.Logger.Info("GPU transcription failed, retrying without GPU", "error", err)
+	s.gpuDisabled.Store(true)
+	if onReset != nil {
+		onReset()
+	} else {
+		s.app.Event.Emit("whisper:segments", whisperSegmentsEvent{Key: opts.Key, Reset: true})
+	}
+	return s.runWhisper(ctx, wavPath, opts, "-ng")
+}
+
+// transcribeFile 转录整份文件；extract 为 true 时先用 ffmpeg 解出 16kHz 单声道 WAV。
+func (s *WhisperService) transcribeFile(ctx context.Context, filePath, key string, extract bool) ([]SubtitleItem, error) {
 	s.app.Logger.Debug("Transcribe start", "filePath", filePath, "key", key, "extract", extract)
 	wavPath := filePath
 	decodeFailed := false
@@ -143,25 +273,7 @@ func (s *WhisperService) transcribeFile(filePath, key string, extract bool) ([]S
 			wavPath = filePath
 		}
 	}
-
-	// Metal 后端一旦失败，后续转录直接走 CPU，避免每次都先崩溃并产生一条系统崩溃报告
-	if s.gpuDisabled.Load() {
-		items, err := s.runWhisper(wavPath, key, "-ng")
-		if err != nil {
-			return nil, s.transcriptionError(err, decodeFailed)
-		}
-		return items, nil
-	}
-
-	items, err := s.runWhisper(wavPath, key)
-	if err != nil {
-		s.app.Logger.Info("GPU transcription failed, retrying without GPU", "error", err)
-		s.gpuDisabled.Store(true)
-		// 第一次尝试可能已经推送了部分段落；重试前让前端丢掉这些增量，
-		// 否则 GPU/CPU 两次解码结果会短暂混在一起。
-		s.app.Event.Emit("whisper:segments", whisperSegmentsEvent{Key: key, Reset: true})
-		items, err = s.runWhisper(wavPath, key, "-ng")
-	}
+	items, err := s.runWhisperWithFallback(ctx, wavPath, whisperRunOptions{Key: key}, nil)
 	if err != nil {
 		return nil, s.transcriptionError(err, decodeFailed)
 	}
@@ -209,9 +321,19 @@ func summarizeStderr(text string) string {
 	return strings.Join(lines, " | ")
 }
 
-// runWhisper 执行一次 whisper-sidecar，cacheKey 用于定位输出文件和事件分发。
+// whisperRunOptions 是一次 whisper 调用的配置。
+// deduper 非空时，stdout 增量在推送前先按绝对时间戳去重（分段流水线用）；
+// 整文件转录传 nil，保持原有逐条推送行为。
+type whisperRunOptions struct {
+	Key     string
+	Offset  float64
+	Deduper *whisperDeduper
+}
+
+// runWhisper 执行一次 whisper-sidecar，key 用于事件分发。
+// options.Offset 是窗口起点，用于把窗口内时间戳换算成媒体中的绝对时间；整文件转录传 0。
 // 返回值始终以最终 JSON 为权威；同时通过 whisper:segments 事件增量推送。
-func (s *WhisperService) runWhisper(wavPath, cacheKey string, extraArgs ...string) ([]SubtitleItem, error) {
+func (s *WhisperService) runWhisper(ctx context.Context, wavPath string, opts whisperRunOptions, extraArgs ...string) ([]SubtitleItem, error) {
 	sidecar := s.findWhisperSidecar()
 	if sidecar == "" {
 		return nil, fmt.Errorf("未找到本地转录组件 whisper-sidecar，发布版请重新安装应用，开发环境请运行 make sidecar")
@@ -222,13 +344,14 @@ func (s *WhisperService) runWhisper(wavPath, cacheKey string, extraArgs ...strin
 	if err := os.MkdirAll(outDir, 0755); err != nil {
 		return nil, fmt.Errorf("创建转录临时目录失败: %w", err)
 	}
-	outFile := filepath.Join(outDir, md5Hash(cacheKey))
+	// 输出文件名必须包含窗口起点，否则分段识别时后一个窗口会覆盖前一个窗口的 JSON。
+	outFile := filepath.Join(outDir, fmt.Sprintf("%s-%d", md5Hash(opts.Key), int64(opts.Offset*1000)))
 	// 上一次失败的残留会让下面的读取误判为成功
 	_ = os.Remove(outFile + ".json")
 
 	args := []string{"-f", wavPath, "-m", modelPath, "-oj", "-of", outFile, "-pp", "-l", s.currentWhisperLang()}
 	args = append(args, extraArgs...)
-	cmd := proc.Command(sidecar, args...)
+	cmd := proc.CommandContext(ctx, sidecar, args...)
 	s.app.Logger.Debug("Transcribe cmd", "cmd", cmd.String())
 
 	stdout, err := cmd.StdoutPipe()
@@ -271,6 +394,7 @@ func (s *WhisperService) runWhisper(wavPath, cacheKey string, extraArgs ...strin
 								whisperProgress{
 									Progress: prog,
 									Status:   "transcribing",
+									Key:      opts.Key,
 								})
 						}
 					}
@@ -289,10 +413,15 @@ func (s *WhisperService) runWhisper(wavPath, cacheKey string, extraArgs ...strin
 			line := scanner.Text()
 			if item, ok := parseWhisperSegmentLine(line); ok {
 				count++
-				s.app.Logger.Debug("whisper segment streamed", "n", count, "start", item.StartTime)
+				absolute := shiftWhisperItems([]SubtitleItem{item}, opts.Offset)[0]
+				s.app.Logger.Debug("whisper segment streamed", "n", count, "start", absolute.StartTime)
+				// 分段流水线里先查重再推送：重叠区的同一句只显示一次。
+				if opts.Deduper != nil && !opts.Deduper.add(absolute) {
+					continue
+				}
 				s.app.Event.Emit("whisper:segments", whisperSegmentsEvent{
-					Key:   cacheKey,
-					Items: []SubtitleItem{item},
+					Key:   opts.Key,
+					Items: []SubtitleItem{absolute},
 				})
 			}
 		}
@@ -335,10 +464,14 @@ func (s *WhisperService) runWhisper(wavPath, cacheKey string, extraArgs ...strin
 	for i, ss := range whisperOutput.Transcription {
 		result = append(result, SubtitleItem{
 			ID:        i + 1,
-			StartTime: float64(ss.Offsets.From) / 1000,
-			EndTime:   float64(ss.Offsets.To) / 1000,
+			StartTime: float64(ss.Offsets.From)/1000 + opts.Offset,
+			EndTime:   float64(ss.Offsets.To)/1000 + opts.Offset,
 			Text:      strings.TrimSpace(ss.Text),
 		})
+	}
+	_ = os.Remove(outFile + ".json")
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 
 	return result, nil

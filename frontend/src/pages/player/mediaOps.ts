@@ -30,6 +30,28 @@ interface TranscriptionCallbacks {
   setLabel: (label: string) => void
 }
 
+// 当前正在运行的转录 key。切换媒体或关闭文件时用它取消后端任务，
+// 避免旧任务的 whisper 子进程继续占用 CPU、并把迟到事件混进新字幕。
+let activeTranscriptionKey = ''
+let transcriptionRunId = 0
+
+usePlayerStore.subscribe((state, prev) => {
+  if (state.playSession !== prev.playSession || state.filePath !== prev.filePath) {
+    if (activeTranscriptionKey) {
+      void window.api?.cancelTranscription?.(activeTranscriptionKey)
+      activeTranscriptionKey = ''
+    }
+  }
+})
+
+/** 关闭文件时由界面调用，立即终止后端转录 */
+export function cancelActiveTranscription(): void {
+  if (activeTranscriptionKey) {
+    void window.api?.cancelTranscription?.(activeTranscriptionKey)
+    activeTranscriptionKey = ''
+  }
+}
+
 /**
  * 启动字幕转录（用户手动点击触发）：
  * - YouTube/B站 走平台转录接口（官方字幕优先，没有才下载音轨跑本地 Whisper）；
@@ -77,6 +99,14 @@ export async function startTranscription(
     : isPodcast
       ? `podcast:${st.mediaEpisodeID}`
       : filePath
+  // 同一 key 的旧任务（如重新转录）先取消，避免两个 whisper 进程同时写事件
+  if (activeTranscriptionKey) {
+    void window.api.cancelTranscription(activeTranscriptionKey)
+  }
+  activeTranscriptionKey = eventKey
+  // 每次启动递增序号：旧任务收尾时不得覆盖新任务的 transcribing 状态
+  const runId = ++transcriptionRunId
+  const ownsRun = () => runId === transcriptionRunId
   const session = st.playSession
   const previousSubtitles = st.subtitles
   const isCurrent = () => {
@@ -86,15 +116,20 @@ export async function startTranscription(
   // 重新转录时先清空旧字幕，避免流式结果和旧字幕混排；失败时在 catch 里恢复
   if (previousSubtitles.length > 0) st.setSubtitles([])
 
-  const cleanup = window.api.onWhisperProgress((d: { progress: number; status: string }) => {
-    st.setTranscriptionProgress(d.progress)
-    if (d.status === 'downloading') setLabel('下载音频')
-    if (d.status === 'transcribing') setLabel('转录中')
-  })
+  const cleanup = window.api.onWhisperProgress(
+    (d: { progress: number; status: string; key?: string }) => {
+      // 后端新版本会带 key；空 key 来自老调用方（在线音轨下载），不过滤。
+      if (!ownsRun() || (d.key && d.key !== eventKey)) return
+      st.setTranscriptionProgress(d.progress)
+      if (d.status === 'downloading') setLabel('下载音频')
+      if (d.status === 'preparing') setLabel('准备音频')
+      if (d.status === 'transcribing') setLabel('转录中')
+    },
+  )
   // 收尾后忽略迟到的增量/重置事件，避免 reset 覆盖刚写入的最终结果
   let finished = false
   const incCleanup = window.api.onWhisperSegments((d: WhisperSegmentsEvent) => {
-    if (finished || d.key !== eventKey || !isCurrent()) return
+    if (finished || !ownsRun() || d.key !== eventKey || !isCurrent()) return
     if (d.reset) {
       usePlayerStore.getState().setSubtitles([])
       return
@@ -129,17 +164,19 @@ export async function startTranscription(
       window.api.cacheSubtitles(filePath, subs)
     }
     finished = true
-    // 用户已切到别的文件时丢弃旧任务的结果，避免写进当前字幕
-    if (!isCurrent()) return
+    // 用户已切到别的文件或启动了新任务时丢弃旧任务的结果
+    if (!isCurrent() || !ownsRun()) return
     if (subs.length === 0) {
       showToast('转录完成，但未识别到语音。请在设置页检查模型和语言设置是否正确', 'warning')
     }
     st.setSubtitles(subs)
   } catch (err: any) {
     finished = true
-    if (!isCurrent()) return
-    st.setSubtitles(previousSubtitles)
+    if (!isCurrent() || !ownsRun()) return
     const msg = err?.message || String(err)
+    // 主动取消（切媒体/重新转录）不是失败，不恢复旧字幕也不弹错误
+    if (msg.includes('context canceled')) return
+    st.setSubtitles(previousSubtitles)
     st.setTranscriptionProgress(-1)
     if (msg.includes('fetch'))
       showToast('模型下载失败，请检查网络或代理后在设置页重新下载模型', 'error')
@@ -147,8 +184,11 @@ export async function startTranscription(
   } finally {
     cleanup()
     incCleanup()
-    st.setTranscribing(false)
-    setLabel('')
+    if (activeTranscriptionKey === eventKey) activeTranscriptionKey = ''
+    if (ownsRun()) {
+      st.setTranscribing(false)
+      setLabel('')
+    }
   }
 }
 

@@ -132,6 +132,7 @@ import {
 
 import {
   Transcribe,
+  CancelTranscription,
   WhisperStatus,
   DownloadWhisperModel,
   SetWhisperModel,
@@ -206,6 +207,7 @@ export function initBridge(): void {
     extendedStats: () => GetExtendedStats(),
 
     whisperTranscribe: (filePath: string) => Transcribe(filePath).then((subs) => subs ?? []),
+    cancelTranscription: (key: string) => CancelTranscription(key),
     whisperStatus: () => WhisperStatus(),
     downloadWhisperModel: (modelName: string) => DownloadWhisperModel(modelName),
     setWhisperModel: (name: string) => SetWhisperModel(name),
