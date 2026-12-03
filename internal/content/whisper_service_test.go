@@ -302,3 +302,28 @@ func TestSummarizeStderr(t *testing.T) {
 		t.Fatalf("摘要只应保留末尾少量行，got %d 行: %q", len(lines), got)
 	}
 }
+
+func TestFinishTaskUnregistersOnlyMatchingTask(t *testing.T) {
+	s := &WhisperService{}
+	_, first := s.beginTask("/video/a.mp4")
+	// 同一 key 启动新任务会取消并替换旧任务的注册。
+	_, second := s.beginTask("/video/a.mp4")
+
+	// 旧任务收尾时不得注销新任务的注册。
+	s.finishTask(first)
+	s.tasksMu.Lock()
+	current := s.tasks["/video/a.mp4"]
+	s.tasksMu.Unlock()
+	if current != second {
+		t.Fatal("旧任务收尾不应注销新任务")
+	}
+
+	// 当前任务收尾后应从 tasks 中移除，避免 map 持续增长。
+	s.finishTask(second)
+	s.tasksMu.Lock()
+	_, ok := s.tasks["/video/a.mp4"]
+	s.tasksMu.Unlock()
+	if ok {
+		t.Fatal("当前任务收尾后应注销")
+	}
+}

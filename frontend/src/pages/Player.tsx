@@ -76,9 +76,11 @@ export default function PlayerPage() {
   const subtitleDisplayMode = usePlayerStore((s) => s.subtitleDisplayMode)
   const transcribing = usePlayerStore((s) => s.transcribing)
   const transcriptionProgress = usePlayerStore((s) => s.transcriptionProgress)
+  const transcriptionMetrics = usePlayerStore((s) => s.transcriptionMetrics)
+  const transcriptionPaused = usePlayerStore((s) => s.transcriptionPaused)
+  const transcribingLabel = usePlayerStore((s) => s.transcriptionLabel)
 
   const [showShortcutHelp, setShowShortcutHelp] = useState(false)
-  const [transcribingLabel, setTranscribingLabel] = useState('')
   const [partLoading, setPartLoading] = useState(false)
   // 右栏字幕面板默认收起，让舞台铺满；
   // 用户手动切换后以手动选择为准，切换素材时自动失效、回到默认规则
@@ -110,7 +112,7 @@ export default function PlayerPage() {
 
     st.setTranscribing(true)
     st.setTranscriptionProgress(-1)
-    setTranscribingLabel('加载字幕')
+    st.setTranscriptionLabel('加载字幕')
 
     window.api
       .platformGetSubtitlesBySource(sourceKind, bareId)
@@ -135,7 +137,7 @@ export default function PlayerPage() {
         const cur = usePlayerStore.getState()
         if (cur.playSession !== session) return
         cur.setTranscribing(false)
-        setTranscribingLabel('')
+        cur.setTranscriptionLabel('')
       })
 
     return () => {
@@ -144,7 +146,7 @@ export default function PlayerPage() {
       const cur = usePlayerStore.getState()
       if (cur.playSession !== session) {
         cur.setTranscribing(false)
-        setTranscribingLabel('')
+        cur.setTranscriptionLabel('')
       }
     }
   }, [filePath, sourceKind, historyKeyState, playSession])
@@ -428,13 +430,23 @@ export default function PlayerPage() {
     }
   }
 
-  const transcribe = () => {
+  const transcribe = (retranscribe = false) => {
     if (!filePath) return
     if (transcribing) {
       showToast('正在转录中，请稍候', 'info')
       return
     }
-    void startTranscription(filePath, { setLabel: setTranscribingLabel })
+    void startTranscription(filePath, {
+      setLabel: usePlayerStore.getState().setTranscriptionLabel,
+      retranscribe,
+    })
+  }
+
+  const toggleTranscriptionPause = () => {
+    const paused = usePlayerStore.getState().transcriptionPaused
+    const key = filePath || ''
+    void window.api.setTranscriptionPaused(key, !paused)
+    usePlayerStore.getState().setTranscriptionPaused(!paused)
   }
 
   const togglePlay = () => runAction('playPause')
@@ -603,10 +615,13 @@ export default function PlayerPage() {
                 onImportSrt={() => void handleLoadSrt()}
                 onTranscribe={transcribe}
                 onExport={() => void exportSubtitles()}
-                onRetranscribe={transcribe}
+                onRetranscribe={() => transcribe(true)}
+                onTogglePause={toggleTranscriptionPause}
                 transcribing={transcribing}
                 transcribingLabel={transcribingLabel}
                 transcriptionProgress={transcriptionProgress}
+                transcriptionMetrics={transcriptionMetrics}
+                transcriptionPaused={transcriptionPaused}
                 renderWords={hover.renderWords}
               />
             )}

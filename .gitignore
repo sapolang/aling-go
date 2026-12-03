@@ -23,3 +23,6 @@ library.json
 .trae/
 .workbuddy/
 .DS_Store
+
+# 基准脚本产物
+.benchmark/
