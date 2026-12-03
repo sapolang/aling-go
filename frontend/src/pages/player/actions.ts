@@ -5,13 +5,7 @@ import type { SubtitleItem } from '@/types/api'
 import { findCueIndexAt, formatClockTime as formatClock } from '@/lib/subtitles'
 import { showToast } from '@/components/feedback'
 import { showPlayerHud } from '@/components/PlayerHud'
-import { speak } from '@/lib/tts'
-import {
-  PLAYBACK_RATES,
-  SUBTITLE_MODE_LABELS,
-  SUBTITLE_MODES,
-  filterSubtitleText,
-} from './constants'
+import { PLAYBACK_RATES, SUBTITLE_MODE_LABELS, SUBTITLE_MODES } from './constants'
 
 /** 时间读写依赖原生媒体元素；YouTube 等无原生元素的来源由调用方回退到 store */
 export interface PlayerActionContext {
@@ -129,7 +123,13 @@ export function runPlayerAction(
 
     case 'replaySentence': {
       const idx = currentSubIndex()
-      if (idx >= 0) seekToSub(idx)
+      if (idx < 0) {
+        showPlayerHud('当前没有可播放的字幕句')
+        return true
+      }
+      ctx.resetHoverPause()
+      seekToSub(idx)
+      showPlayerHud('重播当前句')
       return true
     }
 
@@ -234,17 +234,6 @@ export function runPlayerAction(
         return true
       }
       ui.toggleAIPanel(subs[idx])
-      return true
-    }
-
-    case 'speakSentence': {
-      const idx = currentSubIndex()
-      if (idx < 0) {
-        showPlayerHud('当前没有可朗读的字幕句')
-        return true
-      }
-      speak(filterSubtitleText(subs[idx].text, 'en') || subs[idx].text)
-      showPlayerHud('正在朗读当前句')
       return true
     }
 

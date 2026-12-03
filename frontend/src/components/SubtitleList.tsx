@@ -8,11 +8,9 @@ import {
   type ReactNode,
 } from 'react'
 import { Virtuoso, type VirtuosoHandle } from 'react-virtuoso'
-import { Captions, Loader2, Star, Subtitles } from 'lucide-react'
+import { Captions, Loader2, Play, Star, Subtitles } from 'lucide-react'
 import type { SubtitleItem } from '@/types/api'
 import { findCueIndexAt, formatClockTime } from '@/lib/subtitles'
-import { useSpeakingText } from '@/hooks/useSpeaking'
-import SpeakerIcon from '@/components/SpeakerIcon'
 import { useShortcutHints } from '@/stores/shortcutStore'
 
 export type SubtitleCue = SubtitleItem & { displayText: string }
@@ -40,7 +38,8 @@ interface SubtitleListProps {
   range: { start: number; end: number } | null
   onAutoFollowChange: (follow: boolean) => void
   onSeek: (time: number) => void
-  onSpeak: (text: string) => void
+  /** 跳到本句开头并播放视频原声 */
+  onReplay: (cue: SubtitleCue) => void
   onFavorite: (cue: SubtitleCue) => void
   onDragStart: (index: number) => void
   onDragHover: (index: number) => void
@@ -63,13 +62,11 @@ interface CueRowProps {
   /** 是否当前播放句：由父级统一算好后传入，避免播放进度导致每行重渲染 */
   isActive: boolean
   isPast: boolean
-  /** 该句是否正在朗读，用于喇叭播放动效 */
-  isSpeaking: boolean
   offset: number
   range: { start: number; end: number } | null
   fontScale: number
   onSeek: (time: number) => void
-  onSpeak: (text: string) => void
+  onReplay: (cue: SubtitleCue) => void
   onFavorite: (cue: SubtitleCue) => void
   onDragStart: (index: number) => void
   onDragHover: (index: number) => void
@@ -81,12 +78,11 @@ const CueRow = memo(function CueRow({
   index,
   isActive,
   isPast,
-  isSpeaking,
   offset,
   range,
   fontScale,
   onSeek,
-  onSpeak,
+  onReplay,
   onFavorite,
   onDragStart,
   onDragHover,
@@ -128,13 +124,13 @@ const CueRow = memo(function CueRow({
           <span className="pp-cue-actions">
             <button
               className="pp-cue-action"
-              title="朗读本句"
+              title="播放本句原声"
               onClick={(e) => {
                 e.stopPropagation()
-                onSpeak(cue.displayText)
+                onReplay(cue)
               }}
             >
-              <SpeakerIcon speaking={isSpeaking} className="h-3 w-3" />
+              <Play className="h-3 w-3" />
             </button>
             <button
               className="pp-cue-action"
@@ -170,7 +166,7 @@ const SubtitleList = forwardRef<SubtitleListHandle, SubtitleListProps>(function 
     range,
     onAutoFollowChange,
     onSeek,
-    onSpeak,
+    onReplay,
     onFavorite,
     onDragStart,
     onDragHover,
@@ -190,8 +186,6 @@ const SubtitleList = forwardRef<SubtitleListHandle, SubtitleListProps>(function 
   const cursor = played - offset
   // 当前句只计算一次，避免每行各自比较播放时间
   const activeIndex = findCueIndexAt(cues, cursor, { inclusiveEnd: false })
-  // 正在朗读的字幕文本，用于给喇叭加播放动效
-  const speakingText = useSpeakingText()
 
   const scrollToIndex = useCallback((index: number) => {
     virtuosoRef.current?.scrollToIndex({ index, align: 'center', behavior: 'smooth' })
@@ -310,12 +304,11 @@ const SubtitleList = forwardRef<SubtitleListHandle, SubtitleListProps>(function 
                 index={index}
                 isActive={index === activeIndex}
                 isPast={cursor > cue.endTime}
-                isSpeaking={cue.displayText.trim() === speakingText}
                 offset={offset}
                 range={range}
                 fontScale={fontScale}
                 onSeek={onSeek}
-                onSpeak={onSpeak}
+                onReplay={onReplay}
                 onFavorite={onFavorite}
                 onDragStart={onDragStart}
                 onDragHover={onDragHover}

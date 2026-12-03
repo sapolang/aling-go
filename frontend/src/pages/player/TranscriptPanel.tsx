@@ -37,7 +37,7 @@ interface TranscriptPanelProps {
   /** 与悬停查词共享：拖选期间不弹释义 */
   dragStateRef: MutableRefObject<{ active: boolean; anchor: number; current: number }>
   onSeek: (time: number) => void
-  onSpeak: (text: string) => void
+  onReplay: (cue: SubtitleCue) => void
   onFavorite: (cue: SubtitleCue) => void
   onCancelHover: () => void
   onImportSrt: () => void
@@ -73,7 +73,7 @@ export default function TranscriptPanel({
   listRef,
   dragStateRef,
   onSeek,
-  onSpeak,
+  onReplay,
   onFavorite,
   onCancelHover,
   onImportSrt,
@@ -409,7 +409,7 @@ export default function TranscriptPanel({
         range={dragRange ?? loopRange}
         onAutoFollowChange={setAutoFollow}
         onSeek={onSeek}
-        onSpeak={onSpeak}
+        onReplay={onReplay}
         onFavorite={onFavorite}
         onDragStart={handleCueDragStart}
         onDragHover={handleCueDragHover}

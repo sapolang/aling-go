@@ -9,7 +9,6 @@ import { showToast } from '@/components/feedback'
 import WordHoverCard from '@/components/WordHoverCard'
 import WordLookupModal from '@/components/WordLookupModal'
 import { basename } from '@/utils/path'
-import { speak } from '@/lib/tts'
 import { extOf } from '@/lib/mediaFormats'
 import { loadSrtFile, openLocalMedia } from '@/lib/openMedia'
 import { formatClockTime } from '@/lib/subtitles'
@@ -269,6 +268,22 @@ export default function PlayerPage() {
   const requestSeek = useCallback((time: number) => {
     usePlayerStore.getState().requestSeek(time)
   }, [])
+  // 字幕行播放按钮：与控制条一致，跳到句首用视频原声连续播放
+  const replayCue = useCallback(
+    (cue: SubtitleCue) => {
+      const st = usePlayerStore.getState()
+      const off = st.subtitleOffset
+      const time = cue.startTime + off
+      const el = mediaRef.current
+      if (el) el.currentTime = time
+      else st.requestSeek(time)
+      hover.resetHoverPause()
+      st.setPlayed(time)
+      st.setPlaying(true)
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [mediaRef],
+  )
   const openFavoriteCue = useCallback(
     (cue: SubtitleCue) => {
       const h = hoverRef.current
@@ -624,7 +639,7 @@ export default function PlayerPage() {
                 listRef={subtitleListRef}
                 dragStateRef={dragStateRef}
                 onSeek={requestSeek}
-                onSpeak={speak}
+                onReplay={replayCue}
                 onFavorite={openFavoriteCue}
                 onCancelHover={() => {
                   hover.resetHoverPause()

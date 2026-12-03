@@ -27,7 +27,6 @@ export type ShortcutActionId =
   | 'fontSizeDown'
   | 'favoriteSentence'
   | 'aiSentence'
-  | 'speakSentence'
   | 'focusMode'
   | 'autoNextEpisode'
   | 'hoverPause'
@@ -184,12 +183,6 @@ export const SHORTCUT_ACTIONS: ShortcutAction[] = [
     defaultBinding: binding('KeyF'),
   },
   { id: 'aiSentence', label: 'AI 翻译 / 详解', group: 'learning', defaultBinding: binding('KeyT') },
-  {
-    id: 'speakSentence',
-    label: '朗读当前句',
-    group: 'learning',
-    defaultBinding: binding('KeyS', true),
-  },
   { id: 'focusMode', label: '专注模式', group: 'learning', defaultBinding: binding('KeyV') },
   {
     id: 'autoNextEpisode',

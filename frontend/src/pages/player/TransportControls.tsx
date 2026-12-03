@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { Window } from '@wailsio/runtime'
 import {
-  AudioLines,
   ChevronLeft,
   ChevronRight,
   CirclePause,
@@ -263,12 +262,6 @@ export default function TransportControls({
                 icon={<RotateCcw className="h-3.5 w-3.5" />}
                 disabled={!hasSubtitles}
                 onClick={run('replaySentence')}
-              />
-              <PPToolItem
-                label="朗读当前句"
-                icon={<AudioLines className="h-3.5 w-3.5" />}
-                disabled={!hasSubtitles}
-                onClick={run('speakSentence')}
               />
               <PPToolItem
                 label="收藏当前句"
