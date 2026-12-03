@@ -1,6 +1,6 @@
 import { HashRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom'
 import { Suspense, lazy, useEffect, useRef, useState } from 'react'
-import { Window, Screens } from '@wailsio/runtime'
+import { Window } from '@wailsio/runtime'
 import { Layout } from '@/components/Layout'
 import { FeedbackHost } from '@/components/feedback'
 import { useThemeStore } from '@/stores/themeStore'
@@ -79,7 +79,10 @@ function AppContent() {
           const [size, pos, screen] = await Promise.all([
             Window.Size(),
             Window.Position(),
-            Screens.GetCurrent(),
+            // 窗口自身的 GetScreen 绑定在具体窗口实例上，不依赖 Window.Current()。
+            // Screens.GetCurrent() 在窗口未聚焦时会因 Wails v3.1.0 内部
+            // Window.Current() 返回 nil 而 panic，导致整个进程退出。
+            Window.GetScreen(),
           ])
           prevBounds.current = { x: pos.x, y: pos.y, w: size.width, h: size.height }
           const wa = screen?.WorkArea

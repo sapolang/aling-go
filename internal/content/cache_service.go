@@ -209,6 +209,8 @@ func (s *CacheService) cleanupTemporary() int {
 		filepath.Join(s.dataDir, "whisper-models", "*.tmp"),
 		filepath.Join(s.dataDir, "transcoded", "*.part*"),
 		filepath.Join(s.dataDir, "podcasts", "*", "*.part"),
+		// 分段识别中断时残留的窗口 WAV
+		filepath.Join(s.dataDir, "aling", "temp-audio", "windows", "*.wav"),
 	}
 	removed := 0
 	for _, pattern := range patterns {

@@ -14,6 +14,7 @@ import {
   FileDown,
   Loader2,
   MoreHorizontal,
+  Play,
   RotateCcw,
   X as XIcon,
 } from 'lucide-react'
@@ -42,10 +43,28 @@ interface TranscriptPanelProps {
   onTranscribe: () => void
   onExport: () => void
   onRetranscribe: () => void
+  onTogglePause: () => void
   transcribing: boolean
   transcribingLabel: string
   transcriptionProgress: number
+  transcriptionMetrics: {
+    stage: string
+    firstSegmentDelay: number
+    realtimeRate: number
+    lagSeconds: number
+    recognizedUntil: number
+    cacheHits: number
+    cacheMisses: number
+  } | null
+  transcriptionPaused: boolean
   renderWords: (text: string, sentence: string, keyPrefix: string) => ReactNode
+}
+
+/** 把后端阶段映射成用户可读文案 */
+const STAGE_LABEL: Record<string, string> = {
+  loading: '准备音频',
+  first: '识别首段',
+  streaming: '持续识别',
 }
 
 /** 右侧字幕面板：头部菜单、自动跟随、拖选成段循环与字幕列表 */
@@ -60,13 +79,22 @@ export default function TranscriptPanel({
   onTranscribe,
   onExport,
   onRetranscribe,
+  onTogglePause,
   transcribing,
   transcribingLabel,
   transcriptionProgress,
+  transcriptionMetrics,
+  transcriptionPaused,
   renderWords,
 }: TranscriptPanelProps) {
   const subtitles = usePlayerStore((s) => s.subtitles)
   const played = usePlayerStore((s) => s.played)
+  // 后端的 lagSeconds 只按转录启动时的播放头计算，正常播放时不随进度增长。
+  // 这里用当前播放位置和已识别截止点实时重算，才能反映真实滞后。
+  const liveLag =
+    transcriptionMetrics && played > transcriptionMetrics.recognizedUntil
+      ? played - transcriptionMetrics.recognizedUntil
+      : 0
   const subtitleOffset = usePlayerStore((s) => s.subtitleOffset)
   const fontScale = usePlayerStore((s) => s.subtitleFontScale)
   const displayMode = usePlayerStore((s) => s.subtitleDisplayMode)
@@ -197,12 +225,35 @@ export default function TranscriptPanel({
             <span className="pp-transcript-count">{displaySubtitles.length}</span>
           )}
           {transcribing && (
-            <span className="pp-transcribing-chip" role="status">
-              <Loader2 className="h-3 w-3 animate-spin" />
+            <span
+              className="pp-transcribing-chip"
+              role="status"
+              title={
+                transcriptionMetrics
+                  ? `实时倍率 ${transcriptionMetrics.realtimeRate.toFixed(1)}x · 缓存命中 ${transcriptionMetrics.cacheHits} 窗`
+                  : undefined
+              }
+            >
+              <Loader2 className={`h-3 w-3 ${transcriptionPaused ? '' : 'animate-spin'}`} />
               <span className="pp-transcribing-text">
-                Whisper {transcribingLabel}
+                Whisper{' '}
+                {transcriptionMetrics?.stage
+                  ? STAGE_LABEL[transcriptionMetrics.stage] || transcribingLabel
+                  : transcribingLabel}
                 {transcriptionProgress >= 0 ? ` ${transcriptionProgress}%` : ''}
+                {liveLag >= 10 ? ` · 滞后 ${Math.round(liveLag)}s` : ''}
               </span>
+              {transcriptionMetrics && (
+                <button
+                  type="button"
+                  className="pp-transcript-pause-btn"
+                  onClick={onTogglePause}
+                  title={transcriptionPaused ? '继续识别排队窗口' : '暂停排队窗口'}
+                  aria-label={transcriptionPaused ? '继续转录' : '暂停转录'}
+                >
+                  {transcriptionPaused ? '继续' : '暂停'}
+                </button>
+              )}
             </span>
           )}
         </div>
@@ -302,6 +353,15 @@ export default function TranscriptPanel({
                       className="pp-menu-item"
                       onClick={() => {
                         setShowSubMenu(false)
+                        onTranscribe()
+                      }}
+                    >
+                      <Play className="h-3.5 w-3.5" /> 继续转录
+                    </button>
+                    <button
+                      className="pp-menu-item"
+                      onClick={() => {
+                        setShowSubMenu(false)
                         onRetranscribe()
                       }}
                     >
@@ -344,6 +404,24 @@ export default function TranscriptPanel({
         transcribing={transcribing}
         transcribingLabel={transcribingLabel}
         transcriptionProgress={transcriptionProgress}
+        transcriptionDetail={
+          transcriptionMetrics
+            ? [
+                transcriptionMetrics.firstSegmentDelay > 0
+                  ? `首段 ${(transcriptionMetrics.firstSegmentDelay / 1000).toFixed(1)}s`
+                  : '',
+                transcriptionMetrics.realtimeRate > 0
+                  ? `实时 ${transcriptionMetrics.realtimeRate.toFixed(1)}x`
+                  : '',
+                transcriptionMetrics.cacheHits > 0
+                  ? `缓存命中 ${transcriptionMetrics.cacheHits} 窗`
+                  : '',
+                liveLag >= 10 ? `已滞后 ${Math.round(liveLag)}s，可暂停排队窗口` : '',
+              ]
+                .filter(Boolean)
+                .join(' · ')
+            : undefined
+        }
         onShowAllSubtitles={() => usePlayerStore.getState().setSubtitleDisplayMode('all')}
         renderText={renderText}
       />

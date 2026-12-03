@@ -1295,6 +1295,22 @@
   white-space: nowrap;
 }
 
+/* 滞后时可暂停排队窗口；已在识别的窗口仍会跑完 */
+.pp-transcript-pause-btn {
+  flex: none;
+  padding: 0 var(--pp-space-1);
+  border: 0;
+  border-radius: 999px;
+  background: hsl(var(--primary) / 0.16);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.pp-transcript-pause-btn:hover {
+  background: hsl(var(--primary) / 0.28);
+}
+
 .pp-transcript {
   display: flex;
   flex-direction: column;
