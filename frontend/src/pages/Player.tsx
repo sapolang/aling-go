@@ -328,12 +328,13 @@ export default function PlayerPage() {
     getDuration: () => 0,
     seekTo: () => {},
     resetHoverPause: () => {},
-    hasAITarget: () => false,
+    hasAIExplainOpen: () => false,
   })
   const actionUIRef = useRef<PlayerActionUI>({
     openFavorite: () => {},
     openShortcutHelp: () => {},
-    toggleAIPanel: () => {},
+    explainForSubtitle: async () => {},
+    closeAIExplain: () => {},
   })
   useEffect(() => {
     actionCtxRef.current = {
@@ -353,12 +354,14 @@ export default function PlayerPage() {
         st.setPlayed(time)
       },
       resetHoverPause: hover.resetHoverPause,
-      hasAITarget: () => !!ai.aiTarget,
+      hasAIExplainOpen: () =>
+        !!ai.aiExplain && (ai.aiExplain.loading || !!ai.aiExplain.data || !!ai.aiExplain.error),
     }
     actionUIRef.current = {
       openFavorite: (sub) => favorite.open(sub),
       openShortcutHelp: () => setShowShortcutHelp(true),
-      toggleAIPanel: (sub) => ai.toggleForSubtitle(sub),
+      explainForSubtitle: (sub) => ai.explainForSubtitle(sub),
+      closeAIExplain: () => ai.dismissExplain(),
     }
   })
 

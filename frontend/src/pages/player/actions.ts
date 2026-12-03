@@ -13,15 +13,17 @@ export interface PlayerActionContext {
   getDuration: () => number
   seekTo: (time: number) => void
   resetHoverPause: () => void
-  hasAITarget: () => boolean
+  /** 全屏 AI 详解画布是否已打开（loading 或 data 已就绪） */
+  hasAIExplainOpen: () => boolean
 }
 
 /** 需要页面级 UI 状态配合的动作，统一由调用方实现 */
 export interface PlayerActionUI {
   openFavorite: (sub: SubtitleItem) => void
   openShortcutHelp: () => void
-  /** 传入 null 表示关闭已打开的 AI 目标，传入当前句表示新开 */
-  toggleAIPanel: (sub: SubtitleItem | null) => void
+  /** 直接调 AI 详解并打开全屏画布 */
+  explainForSubtitle: (sub: SubtitleItem) => void
+  closeAIExplain: () => void
 }
 
 /**
@@ -224,16 +226,17 @@ export function runPlayerAction(
     }
 
     case 'aiSentence': {
-      if (ctx.hasAITarget()) {
-        ui.toggleAIPanel(null)
+      if (ctx.hasAIExplainOpen()) {
+        ui.closeAIExplain()
         return true
       }
       const idx = currentSubIndex()
       if (idx < 0) {
-        showPlayerHud('当前没有可操作的字幕句', 'warning')
+        showPlayerHud('当前没有可分析的字幕句', 'warning')
         return true
       }
-      ui.toggleAIPanel(subs[idx])
+      ui.explainForSubtitle(subs[idx])
+      showPlayerHud('AI 详解请求中...')
       return true
     }
 
