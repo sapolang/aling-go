@@ -19,6 +19,7 @@ import {
   X as XIcon,
 } from 'lucide-react'
 import { usePlayerStore, type SubtitleDisplayMode } from '@/stores/playerStore'
+import { useShortcutHints } from '@/stores/shortcutStore'
 import type { SubtitleCue, SubtitleListHandle } from '@/components/SubtitleList'
 import SubtitleList from '@/components/SubtitleList'
 import { showPlayerHud } from '@/components/PlayerHud'
@@ -99,6 +100,7 @@ export default function TranscriptPanel({
   const fontScale = usePlayerStore((s) => s.subtitleFontScale)
   const displayMode = usePlayerStore((s) => s.subtitleDisplayMode)
   const hoverPause = usePlayerStore((s) => s.hoverPause)
+  const shortcutHint = useShortcutHints()
   const loopStart = usePlayerStore((s) => s.loopStart)
   const loopEnd = usePlayerStore((s) => s.loopEnd)
   const mediaPath = usePlayerStore((s) => s.filePath)
@@ -117,6 +119,15 @@ export default function TranscriptPanel({
         .map((s) => ({ ...s, displayText: filterSubtitleText(s.text, displayMode) }))
         .filter((s) => s.displayText.length > 0),
     [subtitles, displayMode],
+  )
+
+  // 「全部」与「仅英文」结果相同，说明这份字幕没有翻译行，给个提示避免误以为功能失灵
+  const noTranslation = useMemo(
+    () =>
+      displayMode === 'all' &&
+      subtitles.length > 0 &&
+      !subtitles.some((s) => filterSubtitleText(s.text, 'zh')),
+    [displayMode, subtitles],
   )
 
   // 当前循环区间覆盖的字幕行，用于在列表中持续高亮
@@ -311,7 +322,7 @@ export default function TranscriptPanel({
                   <button
                     className="pp-menu-item"
                     style={{ justifyContent: 'space-between' }}
-                    title="悬停查词时暂停（H）"
+                    title={`悬停查词时暂停${shortcutHint('hoverPause')}`}
                     onClick={() => usePlayerStore.getState().setHoverPause(!hoverPause)}
                   >
                     <span>悬停查词时暂停</span>
@@ -383,6 +394,9 @@ export default function TranscriptPanel({
           </div>
         </div>
       </div>
+      {noTranslation && (
+        <div className="pp-transcript-notice">当前字幕无翻译，可点句后使用「翻译 / 详解」</div>
+      )}
       <SubtitleList
         ref={listRef}
         subtitles={subtitles}

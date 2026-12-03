@@ -191,6 +191,7 @@ export default function PlayerPage() {
     isYouTube,
     youtubeId,
     mediaPort,
+    isActive,
   )
 
   const handleEnded = () => {
@@ -241,6 +242,21 @@ export default function PlayerPage() {
     isSavedWord,
     dragState: dragStateRef,
   })
+
+  // 离开播放页时暂停媒体：播放器在路由切换后仍保留在 DOM 中，
+  // 只靠 setPlaying 会被 timeupdate 再次改回播放态，必须同时停掉原生元素。
+  // 同时清除悬停暂停标记，避免下次进入时鼠标移开单词又自动恢复播放。
+  useEffect(() => {
+    if (isActive) return
+    const media = mediaRef.current
+    if (media && !media.paused) media.pause()
+    hover.resetHoverPause()
+    hover.cancelHover()
+    usePlayerStore.getState().setPlaying(false)
+    // resetHoverPause/cancelHover 均为稳定回调
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isActive, mediaRef])
+
   const ai = useAIPanel()
   const favorite = useFavoriteDialog()
   usePlaybackHistory(historyKey, playSession, playing)
@@ -473,7 +489,9 @@ export default function PlayerPage() {
               <span className="pp-eyebrow">
                 {filePath ? `正在播放 · ${isAudio ? '音频' : '视频'}` : '播放器'}
               </span>
-              <h1 className="pp-title">{filePath ? title : '选择一段素材开始'}</h1>
+              <h1 className="pp-title" title={filePath ? title : undefined}>
+                {filePath ? title : '选择一段素材开始'}
+              </h1>
               {filePath && (
                 <div className="pp-meta">
                   <span>{isAudio ? '音频' : '视频'}</span>
@@ -583,18 +601,18 @@ export default function PlayerPage() {
                 />
               )}
 
-              {/* 舞台右侧的字幕开关：收起时是入口，展开时变为隐藏 */}
+              {/* 舞台右侧的字幕面板开关：文字直接说明动作，不混入字幕显示状态 */}
               <button
                 type="button"
                 className="pp-transcript-fab"
-                title={showTranscript ? '隐藏字幕面板' : '显示字幕面板'}
-                aria-label={showTranscript ? '隐藏字幕面板' : '显示字幕面板'}
+                title={showTranscript ? '收起字幕面板' : '展开字幕面板'}
+                aria-label={showTranscript ? '收起字幕面板' : '展开字幕面板'}
                 aria-expanded={showTranscript}
                 onClick={() => setTranscriptOpen(!showTranscript)}
               >
                 <Captions className="h-4 w-4" />
                 <span className="pp-transcript-fab-label">
-                  {Array.from(showTranscript ? '字幕关' : '字幕').map((ch, i) => (
+                  {Array.from(showTranscript ? '收起' : '展开').map((ch, i) => (
                     <span key={i}>{ch}</span>
                   ))}
                 </span>

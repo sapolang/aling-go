@@ -355,3 +355,12 @@ export const useShortcutStore = create<ShortcutStore>((set, get) => ({
     set({ bindings: next })
   },
 }))
+
+/** 按钮提示里的快捷键后缀，如「（A）」；未绑定或不想显示时返回空串 */
+export const useShortcutHints = () => {
+  const bindings = useShortcutStore((s) => s.bindings)
+  return (id: ShortcutActionId): string => {
+    const binding = bindings[id]
+    return binding ? `（${formatBinding(binding)}）` : ''
+  }
+}

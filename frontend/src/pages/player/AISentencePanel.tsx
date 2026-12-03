@@ -2,6 +2,18 @@ import { BookOpen, Languages, Loader2, Sparkles, X as XIcon } from 'lucide-react
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import type { AIExplainState, AITarget, AITranslateState } from './useAIPanel'
 
+/** 后端返回的 AI 错误多为原始网络错误，转成用户可理解的提示 */
+function formatAIError(error?: string): string | undefined {
+  if (!error) return undefined
+  if (/connection refused|dial tcp|ECONNREFUSED|fetch failed/i.test(error)) {
+    return 'AI 服务未连接，请检查服务是否已启动、地址配置是否正确'
+  }
+  if (/timeout|deadline exceeded/i.test(error)) {
+    return 'AI 服务响应超时，请稍后重试'
+  }
+  return error
+}
+
 interface AISentencePanelProps {
   aiTarget: AITarget | null
   aiTranslate: AITranslateState | null
@@ -44,7 +56,7 @@ export default function AISentencePanel({
                 <XIcon className="h-3.5 w-3.5" />
               </button>
             </div>
-            {(aiTranslate || aiExplain?.loading) && (
+            {(aiTranslate || aiExplain) && (
               <div className="mt-2">
                 {aiTranslate && (
                   <>
@@ -55,7 +67,9 @@ export default function AISentencePanel({
                     )}
                     {aiTranslate.text && <p className="pp-ai-result">{aiTranslate.text}</p>}
                     {aiTranslate.error && (
-                      <p className="mt-1 text-xs text-red-400">{aiTranslate.error}</p>
+                      <p className="mt-1 text-xs text-red-400" title={aiTranslate.error}>
+                        {formatAIError(aiTranslate.error)}
+                      </p>
                     )}
                   </>
                 )}
@@ -64,7 +78,11 @@ export default function AISentencePanel({
                     <Loader2 className="h-3 w-3 animate-spin" /> 生成详解...
                   </span>
                 )}
-                {aiExplain?.error && <p className="mt-1 text-xs text-red-400">{aiExplain.error}</p>}
+                {aiExplain?.error && (
+                  <p className="mt-1 text-xs text-red-400" title={aiExplain.error}>
+                    {formatAIError(aiExplain.error)}
+                  </p>
+                )}
               </div>
             )}
           </div>

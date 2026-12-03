@@ -1421,6 +1421,15 @@
   flex-shrink: 0;
 }
 
+.pp-transcript-notice {
+  padding: 7px 14px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--pp-muted);
+  border-bottom: 1px solid var(--pp-line);
+  flex-shrink: 0;
+}
+
 .pp-transcript-viewport {
   display: flex;
   flex: 1;

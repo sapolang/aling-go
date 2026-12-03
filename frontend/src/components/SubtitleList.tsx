@@ -13,6 +13,7 @@ import type { SubtitleItem } from '@/types/api'
 import { findCueIndexAt, formatClockTime } from '@/lib/subtitles'
 import { useSpeakingText } from '@/hooks/useSpeaking'
 import SpeakerIcon from '@/components/SpeakerIcon'
+import { useShortcutHints } from '@/stores/shortcutStore'
 
 export type SubtitleCue = SubtitleItem & { displayText: string }
 
@@ -92,6 +93,7 @@ const CueRow = memo(function CueRow({
   renderText,
 }: CueRowProps) {
   const inRange = range !== null && index >= range.start && index <= range.end
+  const favoriteHint = useShortcutHints()('favoriteSentence')
 
   return (
     <div className="pp-cue-shell">
@@ -136,7 +138,7 @@ const CueRow = memo(function CueRow({
             </button>
             <button
               className="pp-cue-action"
-              title="收藏当前句（F）"
+              title={`收藏当前句${favoriteHint}`}
               onClick={(e) => {
                 e.stopPropagation()
                 onFavorite(cue)
