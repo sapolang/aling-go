@@ -74,7 +74,6 @@ type WhisperService struct {
 	cfgMu       sync.RWMutex
 	modelFile   string
 	whisperLang string
-	gpuDisabled atomic.Bool
 	dlMu        sync.Mutex
 	dlActive    bool
 	dlProgress  int
@@ -260,14 +259,13 @@ func (s *WhisperService) transcribeSegmented(ctx context.Context, task *whisperT
 	}
 	defer cleanAudioWindows(s.dataDir, filePath)
 
-	// 缓存签名绑定媒体与识别参数；模型/语言/GPU 状态变化会落到不同目录。
+	// 缓存签名绑定媒体与识别参数；模型/语言/窗口参数变化会落到不同目录。
 	sig := whisperCacheSignature{
 		MediaID: filePath,
 		Model:   s.currentModelFile(),
 		Lang:    s.currentWhisperLang(),
 		Window:  whisperWindowDuration,
 		Overlap: whisperWindowOverlap,
-		NoGPU:   s.gpuDisabled.Load(),
 	}
 	cache := newWhisperWindowCache(s.dataDir, sig)
 	if overwrite {
@@ -399,9 +397,6 @@ func ptrMetrics(m whisperMetrics) *whisperMetrics { return &m }
 // runWhisperWithFallback 先尝试 GPU，失败则改用 CPU 重试。
 // offset 是窗口在媒体中的绝对起点，用于把窗口内时间戳换算为绝对时间。
 func (s *WhisperService) runWhisperWithFallback(ctx context.Context, wavPath string, opts whisperRunOptions, onReset func()) ([]SubtitleItem, error) {
-	if s.gpuDisabled.Load() {
-		return s.runWhisper(ctx, wavPath, opts, "-ng")
-	}
 	items, err := s.runWhisper(ctx, wavPath, opts)
 	if err == nil {
 		return items, nil
@@ -410,7 +405,6 @@ func (s *WhisperService) runWhisperWithFallback(ctx context.Context, wavPath str
 		return nil, err
 	}
 	s.app.Logger.Info("GPU transcription failed, retrying without GPU", "error", err)
-	s.gpuDisabled.Store(true)
 	if onReset != nil {
 		onReset()
 	} else {

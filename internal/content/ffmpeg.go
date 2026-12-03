@@ -143,6 +143,16 @@ func probeMediaDuration(ctx context.Context, dataDir string, logger *slog.Logger
 		return 0, false
 	}
 	cmd := proc.CommandContext(ctx, ffmpeg, "-hide_banner", "-i", filePath)
-	out, _ := cmd.CombinedOutput()
-	return parseFFmpegDuration(string(out))
+	out, err := cmd.CombinedOutput()
+	duration, ok := parseFFmpegDuration(string(out))
+	if ok {
+		return duration, true
+	}
+	if ctx.Err() != nil {
+		logger.Debug("probeMediaDuration canceled", "file", filePath)
+	} else if err != nil {
+		logger.Warn("probeMediaDuration failed, fallback to whole-file transcription",
+			"error", err, "file", filePath)
+	}
+	return 0, false
 }
