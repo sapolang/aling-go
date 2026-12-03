@@ -5,6 +5,7 @@ import { ThemeToggle } from '@/components/ThemeToggle'
 import { confirmDialog, showToast } from '@/components/feedback'
 import { basename } from '@/utils/path'
 import { looksLikeMediaLink, openResolvedMedia } from '@/utils/mediaLink'
+import { cancelActiveTranscription } from '@/pages/player/mediaOps'
 import { usePlayerStore } from '@/stores/playerStore'
 import { useWordStore } from '@/stores/wordStore'
 import { useUpdateStore } from '@/stores/updateStore'
@@ -153,6 +154,7 @@ export function Layout({
       })
       if (!ok) return
     }
+    cancelActiveTranscription()
     closeFile()
   }
 

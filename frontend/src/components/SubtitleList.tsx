@@ -49,6 +49,8 @@ interface SubtitleListProps {
   transcribing: boolean
   transcribingLabel: string
   transcriptionProgress: number
+  /** 阶段与指标摘要，在空状态进度条下方显示 */
+  transcriptionDetail?: string
   /** 显示模式过滤后没有可显示内容时，恢复为「全部」 */
   onShowAllSubtitles: () => void
   renderText: (cue: SubtitleCue) => ReactNode
@@ -175,6 +177,7 @@ const SubtitleList = forwardRef<SubtitleListHandle, SubtitleListProps>(function 
     transcribing,
     transcribingLabel,
     transcriptionProgress,
+    transcriptionDetail,
     onShowAllSubtitles,
     renderText,
   },
@@ -259,6 +262,9 @@ const SubtitleList = forwardRef<SubtitleListHandle, SubtitleListProps>(function 
                         style={{ width: `${transcriptionProgress}%` }}
                       />
                     </div>
+                  )}
+                  {transcriptionDetail && (
+                    <p className="pp-transcript-empty-note">{transcriptionDetail}</p>
                   )}
                   <p className="pp-transcript-empty-note">
                     逐句结果会实时追加到列表，可以先继续播放。

@@ -65,6 +65,19 @@ interface SubtitleItem {
   text: string
 }
 
+/** whisper 分段识别的阶段与指标，随 progress 事件更新 */
+interface TranscriptionMetrics {
+  stage: string
+  firstSegmentDelay: number
+  audioPrepareMs: number
+  windowRecognizeMs: number
+  realtimeRate: number
+  lagSeconds: number
+  recognizedUntil: number
+  cacheHits: number
+  cacheMisses: number
+}
+
 // 播放源类型：决定媒体 URL 如何解析、由哪个播放器渲染
 export type SourceKind = 'html5' | 'bilibili' | 'youtube'
 
@@ -118,6 +131,10 @@ interface PlayerStore {
   loopEnd: number | null
   transcribing: boolean
   transcriptionProgress: number
+  /** 转录阶段文案，如「下载音频」「准备音频」「转录中」；存 store 便于快进重启时复用 */
+  transcriptionLabel: string
+  transcriptionMetrics: TranscriptionMetrics | null
+  transcriptionPaused: boolean
   seekTo: number | null
   waveformData: number[]
   waveformLoading: boolean
@@ -161,6 +178,9 @@ interface PlayerStore {
   setLoop: (start: number | null, end: number | null) => void
   setTranscribing: (v: boolean) => void
   setTranscriptionProgress: (p: number) => void
+  setTranscriptionLabel: (label: string) => void
+  setTranscriptionMetrics: (m: TranscriptionMetrics | null) => void
+  setTranscriptionPaused: (v: boolean) => void
   requestSeek: (time: number) => void
   closeFile: () => void
   setWaveformData: (data: number[]) => void
@@ -203,6 +223,9 @@ export const usePlayerStore = create<PlayerStore>((set) => ({
   loopEnd: null,
   transcribing: false,
   transcriptionProgress: 0,
+  transcriptionLabel: '',
+  transcriptionMetrics: null,
+  transcriptionPaused: false,
   seekTo: null,
   waveformData: [],
   waveformLoading: false,
@@ -247,6 +270,9 @@ export const usePlayerStore = create<PlayerStore>((set) => ({
       currentSubtitleIndex: -1,
       loopStart: null,
       loopEnd: null,
+      transcriptionLabel: '',
+      transcriptionMetrics: null,
+      transcriptionPaused: false,
       seekTo: null,
       waveformData: [],
       waveformLoading: false,
@@ -283,6 +309,9 @@ export const usePlayerStore = create<PlayerStore>((set) => ({
   setLoop: (loopStart, loopEnd) => set({ loopStart, loopEnd }),
   setTranscribing: (transcribing) => set({ transcribing }),
   setTranscriptionProgress: (transcriptionProgress) => set({ transcriptionProgress }),
+  setTranscriptionLabel: (transcriptionLabel) => set({ transcriptionLabel }),
+  setTranscriptionMetrics: (transcriptionMetrics) => set({ transcriptionMetrics }),
+  setTranscriptionPaused: (transcriptionPaused) => set({ transcriptionPaused }),
   requestSeek: (time) => set({ seekTo: time }),
   closeFile: () =>
     set({
@@ -306,6 +335,9 @@ export const usePlayerStore = create<PlayerStore>((set) => ({
       loopEnd: null,
       transcribing: false,
       transcriptionProgress: 0,
+      transcriptionLabel: '',
+      transcriptionMetrics: null,
+      transcriptionPaused: false,
       seekTo: null,
       waveformData: [],
       waveformLoading: false,
