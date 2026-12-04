@@ -75,6 +75,10 @@ export function useWordHover({
     setHover(null)
   }, [])
 
+  const resetHoverPause = useCallback(() => {
+    hoverPauseRef.current = false
+  }, [])
+
   const scheduleHover = useCallback(
     (word: string, sentence: string, el: HTMLElement) => {
       if (dragState.current?.active) return
@@ -169,8 +173,6 @@ export function useWordHover({
     scheduleHideHover,
     keepHover,
     closeLookup: () => setShowLookup(false),
-    resetHoverPause: () => {
-      hoverPauseRef.current = false
-    },
+    resetHoverPause,
   }
 }

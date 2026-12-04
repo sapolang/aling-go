@@ -1421,6 +1421,15 @@
   flex-shrink: 0;
 }
 
+.pp-transcript-notice {
+  padding: 7px 14px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--pp-muted);
+  border-bottom: 1px solid var(--pp-line);
+  flex-shrink: 0;
+}
+
 .pp-transcript-viewport {
   display: flex;
   flex: 1;
@@ -1935,6 +1944,267 @@
   line-height: 1.6;
   color: var(--pp-ink);
   white-space: pre-wrap;
+}
+
+/* ---------- AI explain fullscreen canvas ---------- */
+
+/* 全屏黑色遮罩 —— 覆盖播放器整个窗口，覆盖 Dialog 默认的居中/圆角/过渡 */
+.ai-explain-mask {
+  position: fixed !important;
+  inset: 0 !important;
+  z-index: 100 !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  gap: 0 !important;
+  width: 100vw !important;
+  height: 100vh !important;
+  max-width: none !important;
+  max-height: none !important;
+  translate: 0 0 !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: #09090b !important; /* zinc-950 */
+  box-shadow: none !important;
+  color: #e4e4e7; /* zinc-200 */
+  overflow: hidden !important;
+  animation: none !important;
+  transition: none !important;
+  transform: none !important;
+}
+
+/* DialogContent 自带的默认 Close 按钮 —— 隐藏，用我们自定义的 .ai-explain-close */
+.ai-explain-mask > button.absolute.right-4.top-4,
+.ai-explain-mask > button[aria-label='Close'],
+.ai-explain-mask > button[data-state] {
+  display: none !important;
+}
+
+/* DialogOverlay（半透明黑）也染成纯黑，消除边缘漏光 */
+[data-radix-popper-content-wrapper] > div:first-child {
+  background-color: #09090b !important;
+}
+
+/* 滚动容器：让内容在画布内滚动 */
+.ai-explain-scroll {
+  width: 100%;
+  height: 100%;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.ai-explain-wrap {
+  max-width: 960px;
+  margin: 0 auto;
+  padding: 56px 48px 72px;
+}
+
+@media (max-width: 720px) {
+  .ai-explain-wrap {
+    padding: 36px 24px 56px;
+  }
+}
+
+/* 顶栏 */
+.ai-explain-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 36px;
+}
+
+.ai-explain-close {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid #27272a; /* zinc-800 */
+  background: #18181b;
+  color: #a1a1aa;
+  font-size: 12px;
+  cursor: pointer;
+  transition:
+    background 120ms,
+    color 120ms,
+    border-color 120ms;
+}
+.ai-explain-close:hover {
+  background: #27272a;
+  color: #f4f4f5;
+  border-color: #3f3f46;
+}
+
+/* 原句 — serif 斜体大字号 */
+.ai-explain-sentence {
+  margin: 0 0 40px;
+  font-family: Georgia, 'Times New Roman', 'Noto Serif SC', serif;
+  font-size: clamp(22px, 2.4vw, 32px);
+  line-height: 1.55;
+  letter-spacing: 0.01em;
+  font-style: italic;
+  color: #fafafa; /* zinc-50 */
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
+}
+
+/* 译文 — 醒目大卡片 */
+.ai-explain-translation {
+  border-left: 3px solid hsl(var(--primary) / 0.6);
+  background: linear-gradient(to right, hsl(var(--primary) / 0.08), transparent 70%);
+  padding: 24px 28px;
+  margin-bottom: 44px;
+  border-radius: 0 10px 10px 0;
+}
+
+.ai-explain-translation-label {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: #71717a; /* zinc-500 */
+  margin-bottom: 10px;
+}
+
+.ai-explain-translation-text {
+  margin: 0;
+  font-size: clamp(18px, 2vw, 24px);
+  line-height: 1.7;
+  font-weight: 500;
+  color: #f4f4f5; /* zinc-100 */
+}
+
+/* Section 通用 */
+.ai-explain-section {
+  margin-bottom: 28px;
+}
+
+.ai-explain-section-title {
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #a1a1aa;
+  margin: 0;
+}
+
+/* 下半两列 */
+.ai-explain-grid {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr;
+  gap: 40px;
+  margin-top: 12px;
+}
+
+@media (max-width: 780px) {
+  .ai-explain-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* 语法结构 — mono */
+.ai-explain-grammar {
+  margin: 0;
+  padding: 20px 22px;
+  background: #0f0f11;
+  border: 1px solid #27272a;
+  border-radius: 10px;
+  font-family:
+    'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 13px;
+  line-height: 1.75;
+  color: #d4d4d8;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 360px;
+  overflow-y: auto;
+}
+
+/* 段落 prose — 语境、易错点 */
+.ai-explain-prose {
+  margin: 0;
+  padding: 16px 18px;
+  border-radius: 8px;
+  background: #18181b;
+  border: 1px solid #27272a;
+  font-size: 14px;
+  line-height: 1.75;
+  color: #d4d4d8;
+}
+.ai-explain-pitfalls {
+  border-color: rgba(244, 114, 182, 0.25);
+  background: linear-gradient(to right, rgba(244, 114, 182, 0.06), #18181b 40%);
+}
+
+/* 关键词 chips */
+.ai-keyword-chip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  border: 1px solid #3f3f46; /* zinc-700 */
+  background: #18181b;
+  color: #d4d4d8;
+  font-size: 13px;
+  cursor: default;
+  transition:
+    background 120ms,
+    border-color 120ms;
+}
+.ai-keyword-chip:hover {
+  background: #27272a;
+  border-color: #52525b;
+}
+
+.ai-keyword-word {
+  font-weight: 600;
+  color: #fafafa;
+}
+
+.ai-keyword-meaning {
+  color: #a1a1aa;
+  font-size: 12px;
+}
+
+.ai-keyword-note {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 50%;
+  transform: translateX(-50%);
+  min-width: 200px;
+  max-width: 320px;
+  padding: 10px 14px;
+  border-radius: 8px;
+  border: 1px solid #3f3f46;
+  background: #0f0f11;
+  color: #d4d4d8;
+  font-size: 12px;
+  line-height: 1.55;
+  box-shadow: 0 8px 24px -10px rgba(0, 0, 0, 0.7);
+  z-index: 20;
+  text-align: left;
+  white-space: normal;
+}
+.ai-keyword-note::before {
+  content: '';
+  position: absolute;
+  top: -5px;
+  left: 50%;
+  transform: translateX(-50%) rotate(45deg);
+  width: 9px;
+  height: 9px;
+  background: #0f0f11;
+  border-left: 1px solid #3f3f46;
+  border-top: 1px solid #3f3f46;
+}
+
+/* 底部脚注 */
+.ai-explain-footer {
+  margin-top: 48px;
+  padding-top: 20px;
+  border-top: 1px dashed #27272a;
+  display: flex;
+  justify-content: flex-end;
 }
 
 /* ---------- Motion ---------- */

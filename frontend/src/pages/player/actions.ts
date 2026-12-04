@@ -5,13 +5,7 @@ import type { SubtitleItem } from '@/types/api'
 import { findCueIndexAt, formatClockTime as formatClock } from '@/lib/subtitles'
 import { showToast } from '@/components/feedback'
 import { showPlayerHud } from '@/components/PlayerHud'
-import { speak } from '@/lib/tts'
-import {
-  PLAYBACK_RATES,
-  SUBTITLE_MODE_LABELS,
-  SUBTITLE_MODES,
-  filterSubtitleText,
-} from './constants'
+import { PLAYBACK_RATES, SUBTITLE_MODE_LABELS, SUBTITLE_MODES } from './constants'
 
 /** 时间读写依赖原生媒体元素；YouTube 等无原生元素的来源由调用方回退到 store */
 export interface PlayerActionContext {
@@ -19,15 +13,17 @@ export interface PlayerActionContext {
   getDuration: () => number
   seekTo: (time: number) => void
   resetHoverPause: () => void
-  hasAITarget: () => boolean
+  /** 全屏 AI 详解画布是否已打开（loading 或 data 已就绪） */
+  hasAIExplainOpen: () => boolean
 }
 
 /** 需要页面级 UI 状态配合的动作，统一由调用方实现 */
 export interface PlayerActionUI {
   openFavorite: (sub: SubtitleItem) => void
   openShortcutHelp: () => void
-  /** 传入 null 表示关闭已打开的 AI 目标，传入当前句表示新开 */
-  toggleAIPanel: (sub: SubtitleItem | null) => void
+  /** 直接调 AI 详解并打开全屏画布 */
+  explainForSubtitle: (sub: SubtitleItem) => void
+  closeAIExplain: () => void
 }
 
 /**
@@ -129,7 +125,13 @@ export function runPlayerAction(
 
     case 'replaySentence': {
       const idx = currentSubIndex()
-      if (idx >= 0) seekToSub(idx)
+      if (idx < 0) {
+        showPlayerHud('当前没有可播放的字幕句')
+        return true
+      }
+      ctx.resetHoverPause()
+      seekToSub(idx)
+      showPlayerHud('重播当前句')
       return true
     }
 
@@ -224,27 +226,17 @@ export function runPlayerAction(
     }
 
     case 'aiSentence': {
-      if (ctx.hasAITarget()) {
-        ui.toggleAIPanel(null)
+      if (ctx.hasAIExplainOpen()) {
+        ui.closeAIExplain()
         return true
       }
       const idx = currentSubIndex()
       if (idx < 0) {
-        showPlayerHud('当前没有可操作的字幕句', 'warning')
+        showPlayerHud('当前没有可分析的字幕句', 'warning')
         return true
       }
-      ui.toggleAIPanel(subs[idx])
-      return true
-    }
-
-    case 'speakSentence': {
-      const idx = currentSubIndex()
-      if (idx < 0) {
-        showPlayerHud('当前没有可朗读的字幕句')
-        return true
-      }
-      speak(filterSubtitleText(subs[idx].text, 'en') || subs[idx].text)
-      showPlayerHud('正在朗读当前句')
+      ui.explainForSubtitle(subs[idx])
+      showPlayerHud('AI 详解请求中...')
       return true
     }
 
