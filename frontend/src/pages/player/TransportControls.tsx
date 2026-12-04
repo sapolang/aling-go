@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { Window } from '@wailsio/runtime'
 import {
-  AudioLines,
   ChevronLeft,
   ChevronRight,
   CirclePause,
@@ -25,7 +24,7 @@ import {
   X as XIcon,
 } from 'lucide-react'
 import { usePlayerStore } from '@/stores/playerStore'
-import type { ShortcutActionId } from '@/stores/shortcutStore'
+import { useShortcutHints, type ShortcutActionId } from '@/stores/shortcutStore'
 import { formatClockTime } from '@/lib/subtitles'
 
 interface PPIconButtonProps {
@@ -109,6 +108,7 @@ export default function TransportControls({
   const focusMode = usePlayerStore((s) => s.focusMode)
   const hasSubtitles = usePlayerStore((s) => s.subtitles.length > 0)
   const currentSubtitleIndex = usePlayerStore((s) => s.currentSubtitleIndex)
+  const shortcutHint = useShortcutHints()
 
   const [showMore, setShowMore] = useState(false)
   const [fullscreen, setFullscreen] = useState(false)
@@ -148,7 +148,7 @@ export default function TransportControls({
   return (
     <div className={`pp-transport ${isVideo ? 'pp-transport--video' : ''}`}>
       <PPIconButton
-        label="上一句（↑）"
+        label={`上一句${shortcutHint('prevSentence')}`}
         disabled={!hasSubtitles}
         onClick={() => onAction('prevSentence')}
       >
@@ -157,14 +157,14 @@ export default function TransportControls({
       <button
         type="button"
         className={`pp-play ${isVideo ? 'pp-play--sm' : ''}`}
-        title="播放 / 暂停（Space）"
+        title={`播放 / 暂停${shortcutHint('playPause')}`}
         aria-label="播放 / 暂停"
         onClick={() => onAction('playPause')}
       >
         {playing ? <Pause className="h-5 w-5" /> : <Play className="h-5 w-5" />}
       </button>
       <PPIconButton
-        label="下一句（↓）"
+        label={`下一句${shortcutHint('nextSentence')}`}
         disabled={!hasSubtitles}
         onClick={() => onAction('nextSentence')}
       >
@@ -264,12 +264,6 @@ export default function TransportControls({
                 onClick={run('replaySentence')}
               />
               <PPToolItem
-                label="朗读当前句"
-                icon={<AudioLines className="h-3.5 w-3.5" />}
-                disabled={!hasSubtitles}
-                onClick={run('speakSentence')}
-              />
-              <PPToolItem
                 label="收藏当前句"
                 icon={<Star className="h-3.5 w-3.5" />}
                 disabled={!hasSubtitles}
@@ -295,7 +289,7 @@ export default function TransportControls({
       </div>
 
       <PPIconButton
-        label={fullscreen ? '退出全屏（F）' : '全屏（F）'}
+        label={`${fullscreen ? '退出全屏' : '全屏'}${shortcutHint('toggleFullscreen')}`}
         active={fullscreen}
         onClick={() => onAction('toggleFullscreen')}
       >

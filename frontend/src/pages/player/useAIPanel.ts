@@ -28,8 +28,10 @@ export interface AIPanelHandle {
   aiTarget: AITarget | null
   aiTranslate: AITranslateState | null
   aiExplain: AIExplainState | null
-  /** 当前句触发：已有目标则关闭，否则打开操作面板 */
+  /** 当前句触发：已有全屏详解则关闭，否则直接调 explain + 打开全屏画布 */
   toggleForSubtitle: (sub: SubtitleItem | null) => void
+  /** 从指定句直接发起详解，一步到位（播放器 T 键 / AI 详解按钮走这里） */
+  explainForSubtitle: (sub: SubtitleItem) => Promise<void>
   translate: () => Promise<void>
   explain: () => Promise<void>
   closeAll: () => void
@@ -92,6 +94,23 @@ export function useAIPanel(sourceKey?: string): AIPanelHandle {
     setAiExplain(null)
   }
 
+  /** 一步到位：从句子直接调 AI 详解 + 打开全屏黑遮罩骨架屏。
+   *  播放器 T 键 / AI 详解按钮走这里，不再弹中间面板。 */
+  const explainForSubtitle = async (sub: SubtitleItem) => {
+    if (!(await ensureAIConfig())) return
+    const en = filterSubtitleText(sub.text, 'en') || sub.text
+    setAiTarget(null)
+    setAiTranslate(null)
+    // 立即打开全屏骨架屏
+    setAiExplain({ loading: true, text: en })
+    const r = await window.api.aiExplain(en, sub.text)
+    if (!r.ok) {
+      setAiExplain({ loading: false, error: r.error, text: en })
+      return
+    }
+    setAiExplain({ loading: false, data: r.data, text: en })
+  }
+
   const ensureAIConfig = async () => {
     const cfg = await window.api.aiGetConfig()
     if (!cfg.hasKey) {
@@ -137,6 +156,7 @@ export function useAIPanel(sourceKey?: string): AIPanelHandle {
     aiTranslate,
     aiExplain,
     toggleForSubtitle,
+    explainForSubtitle,
     translate,
     explain,
     closeAll,
