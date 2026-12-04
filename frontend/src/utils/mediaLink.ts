@@ -7,6 +7,21 @@ export function looksLikeMediaLink(text: string): boolean {
   return /(youtube\.com|youtu\.be|bilibili\.com|b23\.tv|bili2233\.cn)/i.test(text)
 }
 
+// 从粘贴内容中取出第一段 http(s) 地址，兼容「标题 + 链接」和尾部标点。
+// 非媒体链接（博客等网页）用它交给系统浏览器打开。
+export function extractFirstURL(text: string): string | null {
+  const match = text.match(/https?:\/\/[^\s<>"']+/i)
+  if (!match) return null
+  const cleaned = match[0].replace(/[.,;:!?\]}>，。、；：！？）】」》]+$/, '')
+  try {
+    const parsed = new URL(cleaned)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
+    return cleaned
+  } catch {
+    return null
+  }
+}
+
 // 打开解析后的视频链接，返回是否已进入播放器；频道链接由调用方单独处理
 export function openResolvedMedia(
   res: ResolvedMedia,

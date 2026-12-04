@@ -54,6 +54,11 @@ import type {
   PDFLoadResult,
   PDFSentence,
   PDFFileResult,
+  WebArticle,
+  WebArticleBlock,
+  WebArticleRun,
+  WebArticleSentence,
+  WebArticleSaveResult,
 } from '../../bindings/aling-go/internal/content/models'
 import type {
   AIConfig,
@@ -128,6 +133,11 @@ export type {
   PDFLoadResult,
   PDFSentence,
   PDFFileResult,
+  WebArticle,
+  WebArticleBlock,
+  WebArticleRun,
+  WebArticleSentence,
+  WebArticleSaveResult,
   AIConfig,
   AIConfigView,
   AIExplainResult,
@@ -287,6 +297,11 @@ export interface ElectronAPI {
   pdfReadFile: (path: string) => Promise<PDFFileResult>
   pdfRemove: (path: string) => Promise<void>
   pdfUpdateProgress: (path: string, sentenceIndex: number) => Promise<void>
+
+  // 网页精读
+  webArticleLoad: (url: string) => Promise<WebArticle>
+  webArticleSave: (url: string) => Promise<WebArticleSaveResult>
+  webArticleLoadFile: (path: string) => Promise<WebArticle>
 
   // TTS
   ttsSynthesize: (text: string, voice: string) => Promise<SynthesizeResult>

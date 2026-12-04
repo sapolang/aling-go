@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button'
 import { ThemeToggle } from '@/components/ThemeToggle'
 import { confirmDialog, showToast } from '@/components/feedback'
 import { basename } from '@/utils/path'
-import { looksLikeMediaLink, openResolvedMedia } from '@/utils/mediaLink'
+import { looksLikeMediaLink, openResolvedMedia, extractFirstURL } from '@/utils/mediaLink'
 import { cancelActiveTranscription } from '@/pages/player/mediaOps'
 import { usePlayerStore } from '@/stores/playerStore'
 import { useWordStore } from '@/stores/wordStore'
@@ -80,7 +80,7 @@ export function Layout({
     loadReviewCount()
   }, [location.pathname, loadReviewCount])
 
-  // 全局 Ctrl/Cmd+V：粘贴 YouTube / B站 视频地址直接打开播放，频道链接引导订阅
+  // 全局 Ctrl/Cmd+V：视频地址直接播放，频道链接引导订阅，其他网页链接进入应用内精读
   useEffect(() => {
     const onPaste = async (e: ClipboardEvent) => {
       const target = e.target as HTMLElement | null
@@ -92,11 +92,25 @@ export function Layout({
         return
       }
       const text = e.clipboardData?.getData('text') || ''
-      if (!text || !looksLikeMediaLink(text)) return
+      if (!text) return
+      const isMedia = looksLikeMediaLink(text)
+      const webURL = isMedia ? null : extractFirstURL(text)
+      if (!isMedia && !webURL) return
       e.preventDefault()
       if (linkBusyRef.current) return
       linkBusyRef.current = true
       try {
+        if (webURL) {
+          const saved = await window.api.webArticleSave(webURL)
+          if (!saved.ok) {
+            showToast(saved.error || '保存网页失败', 'error')
+            return
+          }
+          navigate('/web-article', {
+            state: { path: saved.path, title: saved.title, url: saved.sourceUrl },
+          })
+          return
+        }
         const res = await window.api.resolveMediaURL(text)
         if (res.needSubscribe) {
           const ok = await confirmDialog({

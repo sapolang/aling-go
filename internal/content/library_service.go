@@ -192,6 +192,37 @@ func (s *LibraryService) importFiles(files []string, folderID string) (LibraryIm
 	return LibraryImportResult{Files: lib.Files, Imported: imported, Skipped: skipped, Dropped: dropped}, pdfPaths
 }
 
+// LibraryAddWeb 把已保存的网页文章加入文件库。按 Path 去重，重复打开只更新名称与类型。
+func (s *LibraryService) LibraryAddWeb(path, name string) []LibraryFile {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	lib := s.readLibrary()
+	found := false
+	for i := range lib.Files {
+		if lib.Files[i].Path == path {
+			lib.Files[i].Type = "web"
+			if name != "" {
+				lib.Files[i].Name = name
+			}
+			found = true
+			break
+		}
+	}
+	if !found {
+		if len(lib.Files) >= 200 {
+			lib.Files = lib.Files[:199]
+		}
+		lib.Files = append([]LibraryFile{{
+			Path:    path,
+			Name:    name,
+			Type:    "web",
+			AddedAt: time.Now().Format(time.RFC3339),
+		}}, lib.Files...)
+	}
+	s.writeLibrary(lib)
+	return lib.Files
+}
+
 // LibraryRemove 从媒体库移除文件。被移除的 PDF 会联动清理句子索引，
 // 保持 pdf_documents / pdf_sentences 与媒体库条目一致。
 // PDF 清理在锁外执行，避免 DB 操作长时间占用 library.json 写锁。
