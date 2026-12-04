@@ -79,6 +79,12 @@ import {
 } from '../../bindings/aling-go/internal/content/pdfservice'
 
 import {
+  WebArticleLoad,
+  WebArticleLoadFile,
+  WebArticleSave,
+} from '../../bindings/aling-go/internal/content/webarticleservice'
+
+import {
   InstallLocalTTS,
   SynthesizeSentence,
   TTSStatus,
@@ -314,6 +320,10 @@ export function initBridge(): void {
     pdfRemove: (path: string) => PDFRemove(path),
     pdfUpdateProgress: (path: string, sentenceIndex: number) =>
       PDFUpdateProgress(path, sentenceIndex),
+
+    webArticleLoad: (url: string) => WebArticleLoad(url),
+    webArticleSave: (url: string) => WebArticleSave(url),
+    webArticleLoadFile: (path: string) => WebArticleLoadFile(path),
 
     ttsSynthesize: (text: string, voice: string) => SynthesizeSentence(text, voice),
     ttsStatus: () => TTSStatus(),

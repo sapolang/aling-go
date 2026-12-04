@@ -19,6 +19,7 @@ const (
 	HistoryKindPodcast  = "podcast"
 	HistoryKindBilibili = "bilibili"
 	HistoryKindYouTube  = "youtube"
+	HistoryKindWeb      = "web"
 	maxHistoryEntries   = 500
 	// 每写入这么多条历史才裁剪一次，避免每次打开媒体都做全表排序删除
 	historyTrimInterval  = 20

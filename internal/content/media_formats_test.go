@@ -14,6 +14,8 @@ func TestDetectFileType(t *testing.T) {
 		{"book.M4B", "audio"},
 		{"notes.pdf", "pdf"},
 		{"notes.PDF", "pdf"},
+		{"article.webarticle", "web"},
+		{"article.WEBARTICLE", "web"},
 		{"archive.zip", ""},
 		{"noext", ""},
 	}

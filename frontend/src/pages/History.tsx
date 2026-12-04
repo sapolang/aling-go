@@ -17,6 +17,7 @@ const KINDS = [
   { key: 'podcast', label: '播客' },
   { key: 'youtube', label: 'YouTube' },
   { key: 'bilibili', label: 'B站' },
+  { key: 'web', label: '网页' },
 ]
 
 const KIND_LABELS: Record<string, string> = {
@@ -24,6 +25,7 @@ const KIND_LABELS: Record<string, string> = {
   podcast: '播客',
   youtube: 'YouTube',
   bilibili: 'B站',
+  web: '网页',
 }
 
 const IS_REMOTE = /^https?:\/\//i
@@ -71,6 +73,12 @@ export default function HistoryPage() {
   // 恢复播放：在线视频重新取流，播客在线音频直连，本地文件交给播放页加载波形与字幕
   const openEntry = async (entry: HistoryEntry) => {
     const meta = { cover: entry.cover, sourceUrl: entry.sourceUrl }
+    if (entry.kind === 'web') {
+      navigate('/web-article', {
+        state: { path: entry.mediaKey, title: entry.title, url: entry.sourceUrl },
+      })
+      return
+    }
     if (entry.kind === 'youtube') {
       player.setFilePath(entry.mediaKey, entry.title, entry.episodeId, {
         ...meta,
@@ -192,8 +200,15 @@ export default function HistoryPage() {
 
       <div className="space-y-2">
         {items.map((entry) => {
+          const isWeb = entry.kind === 'web'
           const pct =
             entry.duration > 0 ? Math.min(100, (entry.position / entry.duration) * 100) : 0
+          // 网页文章用 position/duration 记录「第几段/共几段」，不是秒数
+          const progressText = isWeb
+            ? entry.position > 0 && entry.duration > 0
+              ? `第 ${Math.round(entry.position)} / ${Math.round(entry.duration)} 段`
+              : '网页文章'
+            : `${formatTime(entry.position)} / ${formatTime(entry.duration)}`
           return (
             <Card key={entry.mediaKey} className="flex items-center gap-3 p-3">
               <div className="min-w-0 flex-1 space-y-1.5">
@@ -206,9 +221,7 @@ export default function HistoryPage() {
                 <div className="flex items-center gap-2 text-xs text-muted-foreground">
                   <span>{KIND_LABELS[entry.kind] || entry.kind}</span>
                   <span>·</span>
-                  <span>
-                    {formatTime(entry.position)} / {formatTime(entry.duration)}
-                  </span>
+                  <span>{progressText}</span>
                   <span>·</span>
                   <span>{entry.lastPlayedAt}</span>
                 </div>

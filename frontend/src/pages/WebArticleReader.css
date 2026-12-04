@@ -1,0 +1,238 @@
+/* 网页精读页：沿用全局主题令牌，阅读区按原网页的块结构排版 */
+
+.wa-root {
+  --wa-line: hsl(var(--border));
+  --wa-card: hsl(var(--card));
+  --wa-muted: hsl(var(--muted-foreground));
+  --wa-accent: hsl(var(--primary));
+  --wa-accent-soft: hsl(var(--primary) / 0.12);
+  --wa-hover: hsl(var(--accent) / 0.58);
+  min-height: 0;
+  color: hsl(var(--foreground));
+}
+
+.wa-header {
+  display: flex;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--wa-line);
+}
+
+.wa-controls {
+  display: flex;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin: 10px 0 8px;
+  padding: 7px 12px;
+  border: 1px solid var(--wa-line);
+  border-radius: calc(var(--radius) + 2px);
+  background: var(--wa-card);
+}
+
+.wa-divider {
+  width: 1px;
+  height: 22px;
+  background: var(--wa-line);
+}
+
+.wa-label {
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--wa-muted);
+}
+
+.wa-pill {
+  display: inline-flex;
+  height: 26px;
+  align-items: center;
+  justify-content: center;
+  padding: 0 9px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--wa-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    background-color 0.15s ease,
+    border-color 0.15s ease,
+    color 0.15s ease;
+}
+
+.wa-pill:hover {
+  background: var(--wa-hover);
+  color: hsl(var(--foreground));
+}
+
+.wa-pill.is-active {
+  border-color: hsl(var(--primary) / 0.35);
+  background: var(--wa-accent-soft);
+  color: var(--wa-accent);
+}
+
+.wa-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 20px 0 60px;
+}
+
+.wa-article {
+  max-width: 1440px;
+  margin: 0 auto;
+  padding: 0 12px;
+}
+
+.wa-block {
+  margin: 0 0 18px;
+  padding: 8px 14px;
+  border-radius: calc(var(--radius) + 2px);
+  color: hsl(var(--foreground) / 0.9);
+  font-size: 22px;
+  line-height: 1.75;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+
+.wa-block:hover {
+  background: hsl(var(--accent) / 0.22);
+}
+
+.wa-block.is-active {
+  background: var(--wa-accent-soft);
+}
+
+.wa-block-h1,
+.wa-block-h2,
+.wa-block-h3 {
+  margin-top: 30px;
+  padding-top: 4px;
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+.wa-block-h1 {
+  font-size: 36px;
+}
+
+.wa-block-h2 {
+  font-size: 30px;
+}
+
+.wa-block-h3 {
+  font-size: 25px;
+}
+
+.wa-block-blockquote {
+  margin-left: 4px;
+  margin-right: 4px;
+  border-left: 3px solid hsl(var(--primary) / 0.6);
+  border-radius: 0;
+  background: hsl(var(--muted) / 0.5);
+  color: hsl(var(--muted-foreground));
+  font-style: italic;
+}
+
+.wa-block-li {
+  padding-left: 30px;
+}
+
+.wa-block-li::before {
+  content: '•';
+  position: absolute;
+  margin-left: -18px;
+  color: hsl(var(--primary));
+  font-weight: 700;
+}
+
+.wa-block-pre {
+  border: 1px solid var(--wa-line);
+  background: hsl(var(--muted) / 0.6);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 17px;
+  white-space: pre-wrap;
+}
+
+.wa-block-figcaption {
+  color: var(--wa-muted);
+  font-size: 17px;
+  text-align: center;
+}
+
+.wa-figure {
+  margin: 22px 0;
+  text-align: center;
+}
+
+.wa-figure img {
+  max-width: 100%;
+  height: auto;
+  border-radius: calc(var(--radius) + 2px);
+}
+
+.wa-figure-caption {
+  margin-top: 8px;
+  color: var(--wa-muted);
+  font-size: 12px;
+}
+
+.wa-sentence a {
+  color: hsl(var(--primary));
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.wa-sentence strong {
+  font-weight: 700;
+}
+
+.wa-sentence em {
+  font-style: italic;
+}
+
+.wa-sentence {
+  border-radius: 3px;
+  transition: background-color 0.12s ease;
+}
+
+.wa-sentence:hover {
+  background: hsl(var(--accent) / 0.4);
+}
+
+.wa-sentence.is-current {
+  background: hsl(var(--primary) / 0.25);
+  color: hsl(var(--foreground));
+}
+
+.pdf-word.is-saved {
+  color: #d97706;
+  text-decoration: underline dotted;
+  text-underline-offset: 2px;
+}
+
+.wa-install-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: hsl(var(--foreground) / 0.5);
+}
+
+.wa-install-panel {
+  width: 360px;
+  max-width: calc(100vw - 32px);
+  padding: 20px;
+  border: 1px solid var(--wa-line);
+  border-radius: calc(var(--radius) + 4px);
+  background: var(--wa-card);
+}

@@ -9,6 +9,7 @@ require (
 	github.com/mmcdole/gofeed v1.5.0
 	github.com/sashabaranov/go-openai v1.44.0
 	github.com/wailsapp/wails/v3 v3.1.0
+	golang.org/x/net v0.62.0
 	modernc.org/sqlite v1.63.0
 )
 
@@ -22,7 +23,6 @@ require (
 	github.com/ncruces/go-strftime v1.1.0 // indirect
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
 	golang.org/x/mod v0.42.0 // indirect
-	golang.org/x/net v0.62.0 // indirect
 	golang.org/x/sys v0.49.0 // indirect
 	golang.org/x/term v0.47.0 // indirect
 	golang.org/x/text v0.43.0 // indirect

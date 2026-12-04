@@ -14,7 +14,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { showToast, confirmDialog } from '@/components/feedback'
-import { looksLikeMediaLink, openResolvedMedia } from '@/utils/mediaLink'
+import { looksLikeMediaLink, openResolvedMedia, extractFirstURL } from '@/utils/mediaLink'
 import { openLocalMedia } from '@/lib/openMedia'
 import { formatClockTime as formatTime } from '@/lib/subtitles'
 import {
@@ -41,6 +41,7 @@ import {
   UploadCloud,
   History,
   Link2,
+  Globe,
 } from 'lucide-react'
 
 interface ImportResultLike {
@@ -73,9 +74,15 @@ const CATEGORIES = [
   { key: 'video' as const, label: '视频', icon: Film },
   { key: 'audio' as const, label: '音频', icon: Music },
   { key: 'pdf' as const, label: 'PDF', icon: FileText },
+  { key: 'web' as const, label: '网页', icon: Globe },
 ]
 
-const TYPE_ICON: Record<string, typeof FileText> = { video: Film, audio: Music, pdf: FileText }
+const TYPE_ICON: Record<string, typeof FileText> = {
+  video: Film,
+  audio: Music,
+  pdf: FileText,
+  web: Globe,
+}
 
 interface ContextMenuState {
   visible: boolean
@@ -335,6 +342,11 @@ export default function HomePage() {
       navigate('/pdf-listen', { state: { path: file.path, name: file.name } })
       return
     }
+    if (file.type === 'web') {
+      // 网页文章已保存为本地文件，直接打开，无需重新联网
+      navigate('/web-article', { state: { path: file.path, title: file.name } })
+      return
+    }
     // 记录来源页面，播放页的返回按钮回到这里而不是固定回文件库
     navigate('/player', { state: { from: '/' } })
     // 与播放页共用同一打开入口：波形与字幕缓存
@@ -348,6 +360,29 @@ export default function HomePage() {
   const handleOpenLink = async (raw?: string) => {
     const target = (raw ?? linkInput).trim()
     if (!target || resolving) return
+    // 非视频链接（博客、文章等网页）进入应用内精读页
+    if (!looksLikeMediaLink(target)) {
+      const webURL = extractFirstURL(target)
+      if (!webURL) {
+        showToast('没有识别到有效的网页链接', 'error')
+        return
+      }
+      setLinkOpen(false)
+      setLinkInput('')
+      try {
+        const saved = await window.api.webArticleSave(webURL)
+        if (!saved.ok) {
+          showToast(saved.error || '保存网页失败', 'error')
+          return
+        }
+        navigate('/web-article', {
+          state: { path: saved.path, title: saved.title, url: saved.sourceUrl },
+        })
+      } catch {
+        showToast('保存网页失败，请检查网络后重试', 'error')
+      }
+      return
+    }
     setResolving(true)
     try {
       const res = await window.api.resolveMediaURL(target)
@@ -710,7 +745,7 @@ export default function HomePage() {
             <Input
               autoFocus
               value={linkInput}
-              placeholder="粘贴 YouTube 或 B站 视频链接"
+              placeholder="粘贴视频链接或博客文章地址"
               onChange={(e) => setLinkInput(e.target.value)}
               onPaste={(e) => {
                 const text = e.clipboardData.getData('text')
@@ -724,7 +759,8 @@ export default function HomePage() {
               }}
             />
             <p className="text-xs text-muted-foreground">
-              支持 YouTube watch / youtu.be / Shorts 与 B站 BV / b23.tv 短链；频道链接会引导订阅
+              YouTube / B站
+              视频在应用内播放，频道链接引导订阅；博客文章会保存到文件库，可随时打开精读（朗读、查词）
             </p>
           </div>
           <DialogFooter>

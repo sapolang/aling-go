@@ -109,6 +109,10 @@ func registerServices(app *application.App, dataDir string, store *config.Store,
 	librarySvc := content.NewLibraryService(app, dataDir)
 	pdfSvc := content.NewPDFService(app, dataDir)
 	librarySvc.SetPDFService(pdfSvc) // 移除 PDF 条目时联动清理句子索引。
+	historySvc := content.NewHistoryService(app)
+	webArticleSvc := content.NewWebArticleService(app, dataDir)
+	webArticleSvc.SetLibraryService(librarySvc)
+	webArticleSvc.SetHistoryService(historySvc)
 
 	feedSvc := content.NewFeedService(app, dataDir, librarySvc, store)
 	whisperSvc := content.NewWhisperService(app, dataDir, store)
@@ -124,10 +128,11 @@ func registerServices(app *application.App, dataDir string, store *config.Store,
 		application.NewService(study.NewDictService(app)),
 		application.NewService(study.NewFavoriteService(app)),
 		application.NewService(content.NewArticleService(app)),
+		application.NewService(webArticleSvc),
 		application.NewService(librarySvc),
 		application.NewService(pdfSvc),
 		application.NewService(tts.NewService(app, dataDir)),
-		application.NewService(content.NewHistoryService(app)),
+		application.NewService(historySvc),
 		application.NewService(feedSvc),
 		application.NewService(platformSvc),
 		application.NewService(mediaSvc),
