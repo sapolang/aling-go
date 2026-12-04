@@ -13,6 +13,7 @@ const (
 	mediaVideo
 	mediaAudio
 	mediaPDF
+	mediaWeb
 )
 
 // mediaFormat 描述一个扩展名对应的媒体类别与响应 MIME 类型。
@@ -62,6 +63,9 @@ var mediaFormats = map[string]mediaFormat{
 	"amr":  {mediaAudio, "audio/amr"},
 
 	"pdf": {mediaPDF, "application/pdf"},
+
+	// 网页文章：正文（含排版与样式）序列化为 JSON 存在本地，作为文件库中的一种材料。
+	"webarticle": {mediaWeb, "application/json"},
 }
 
 // extOf 统一扩展名格式：小写、不含前导点。允许传入带点的 filepath.Ext 结果。
@@ -100,6 +104,8 @@ func detectFileType(name string) string {
 		return "audio"
 	case mediaPDF:
 		return "pdf"
+	case mediaWeb:
+		return "web"
 	default:
 		return ""
 	}

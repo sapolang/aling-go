@@ -4,7 +4,7 @@ import type { LibraryFile, Folder } from '@/types/api'
 // 媒体库结构由 Wails bindings 生成，这里仅做转出，避免与后端重复维护
 export type { LibraryFile, Folder }
 
-export type Category = 'all' | 'folder' | 'video' | 'audio' | 'pdf'
+export type Category = 'all' | 'folder' | 'video' | 'audio' | 'pdf' | 'web'
 export type ViewMode = 'grid' | 'list'
 export type SortBy = 'name' | 'addedAt' | 'type'
 
