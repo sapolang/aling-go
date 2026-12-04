@@ -10,14 +10,13 @@ import (
 func TestWhisperCacheSignatureIncludesRecognitionParams(t *testing.T) {
 	base := whisperCacheSignature{
 		MediaID: "/video/a.mp4", Model: "ggml-tiny.bin", Lang: "auto",
-		Window: 25, Overlap: 3, NoGPU: false,
+		Window: 25, Overlap: 3,
 	}
 	variants := []whisperCacheSignature{
 		{MediaID: "/video/b.mp4", Model: base.Model, Lang: base.Lang, Window: base.Window, Overlap: base.Overlap},
 		{MediaID: base.MediaID, Model: "ggml-small.bin", Lang: base.Lang, Window: base.Window, Overlap: base.Overlap},
 		{MediaID: base.MediaID, Model: base.Model, Lang: "zh", Window: base.Window, Overlap: base.Overlap},
 		{MediaID: base.MediaID, Model: base.Model, Lang: base.Lang, Window: 30, Overlap: base.Overlap},
-		{MediaID: base.MediaID, Model: base.Model, Lang: base.Lang, Window: base.Window, Overlap: base.Overlap, NoGPU: true},
 	}
 	seen := map[string]bool{base.key(): true}
 	for _, v := range variants {

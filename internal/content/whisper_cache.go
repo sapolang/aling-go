@@ -8,20 +8,20 @@ import (
 	"sort"
 )
 
-// whisperCacheSignature 决定窗口缓存能否复用。模型、语言、窗口参数或 GPU 状态
-// 任一变化都会落到不同的缓存目录，从而自动重新识别，无需手动失效界面。
+// whisperCacheSignature 决定窗口缓存能否复用。模型、语言、窗口参数任一变化
+// 都会落到不同的缓存目录，从而自动重新识别，无需手动失效界面。
+// NoGPU 不再入签名：Whisper 算法对同一音频结果与执行设备（GPU/CPU）无关。
 type whisperCacheSignature struct {
 	MediaID string
 	Model   string
 	Lang    string
 	Window  float64
 	Overlap float64
-	NoGPU   bool
 }
 
 func (sig whisperCacheSignature) key() string {
-	return md5Hash(fmt.Sprintf("%s|%s|%s|%.3f|%.3f|%t",
-		sig.MediaID, sig.Model, sig.Lang, sig.Window, sig.Overlap, sig.NoGPU))
+	return md5Hash(fmt.Sprintf("%s|%s|%s|%.3f|%.3f",
+		sig.MediaID, sig.Model, sig.Lang, sig.Window, sig.Overlap))
 }
 
 // whisperWindowCacheFile 是单个窗口的缓存内容。时间戳采用媒体中的绝对秒数，

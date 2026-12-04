@@ -236,8 +236,8 @@ export const usePlayerStore = create<PlayerStore>((set) => ({
   autoNextEpisode:
     typeof localStorage === 'undefined' || localStorage.getItem(AUTO_NEXT_KEY) !== '0',
   autoPause: typeof localStorage !== 'undefined' && localStorage.getItem(AUTO_PAUSE_KEY) === '1',
-  // 默认开启；localStorage 存 '0' 表示关闭
-  hoverPause: typeof localStorage === 'undefined' || localStorage.getItem(HOVER_PAUSE_KEY) !== '0',
+  // 默认关闭：悬停即暂停会打断浏览字幕的节奏。显式开启过（'1'）才沿用用户偏好。
+  hoverPause: typeof localStorage !== 'undefined' && localStorage.getItem(HOVER_PAUSE_KEY) === '1',
   subtitleDisplayMode:
     (typeof localStorage !== 'undefined' &&
       (localStorage.getItem(SUBTITLE_MODE_KEY) as SubtitleDisplayMode)) ||

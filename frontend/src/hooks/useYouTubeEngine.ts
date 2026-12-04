@@ -16,7 +16,12 @@ interface YouTubeStatusMessage {
  * 时间轴回写 store，store 的播放/跳转/倍速/音量再转发给中转页。
  * 这样播放页的其余逻辑只依赖 store，无需感知 iframe 的存在。
  */
-export function useYouTubeEngine(active: boolean, videoId: string, mediaPort: number) {
+export function useYouTubeEngine(
+  active: boolean,
+  videoId: string,
+  mediaPort: number,
+  routeActive = true,
+) {
   const iframeRef = useRef<HTMLIFrameElement>(null)
   // 记录正片时长：广告播放时 getDuration 会临时变成广告时长，用来识别广告
   const videoDurationRef = useRef(0)
@@ -60,10 +65,10 @@ export function useYouTubeEngine(active: boolean, videoId: string, mediaPort: nu
     return () => window.removeEventListener('message', onMessage)
   }, [active])
 
+  // 离开播放页时同样要暂停：iframe 不随路由卸载，否则退出后仍在出声
   useEffect(() => {
-    if (!active) return
-    post({ command: playing ? 'play' : 'pause' })
-  }, [active, playing, post])
+    post({ command: active && routeActive && playing ? 'play' : 'pause' })
+  }, [active, routeActive, playing, post])
 
   useEffect(() => {
     if (!active || seekTo === null || seekTo < 0) return
