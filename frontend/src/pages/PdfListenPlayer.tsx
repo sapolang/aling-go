@@ -314,10 +314,10 @@ export default function PdfListenPlayer() {
         if (e.code === 'Space') {
           e.preventDefault()
           listener.toggle()
-        } else if (e.key === 'ArrowLeft') {
+        } else if (e.key === 'ArrowLeft' || e.code === 'KeyA') {
           e.preventDefault()
           listener.prev()
-        } else if (e.key === 'ArrowRight') {
+        } else if (e.key === 'ArrowRight' || e.code === 'KeyD') {
           e.preventDefault()
           listener.next()
         }

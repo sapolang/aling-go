@@ -171,7 +171,7 @@ export default function ListeningStage({
                   <button
                     type="button"
                     className="pp-icon-btn"
-                    title="上一句（←）"
+                    title="上一句（← / A）"
                     aria-label="上一句"
                     onClick={onPrev}
                     disabled={total === 0}
@@ -197,7 +197,7 @@ export default function ListeningStage({
                   <button
                     type="button"
                     className="pp-icon-btn"
-                    title="下一句（→）"
+                    title="下一句（→ / D）"
                     aria-label="下一句"
                     onClick={onNext}
                     disabled={total === 0}
