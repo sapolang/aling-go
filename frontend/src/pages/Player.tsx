@@ -17,6 +17,7 @@ import {
   ArrowLeft,
   AudioLines,
   Captions,
+  Check,
   ExternalLink,
   FileAudio,
   FileVideo,
@@ -38,7 +39,13 @@ import { usePlaybackShortcuts } from './player/usePlaybackShortcuts'
 import { useAIPanel } from './player/useAIPanel'
 import { useFavoriteDialog } from './player/useFavoriteDialog'
 import { exportSubtitles, findNextEpisode, startTranscription } from './player/mediaOps'
-import { ROUTE_LABELS, filterSubtitleText, resolveIsAudio } from './player/constants'
+import {
+  ROUTE_LABELS,
+  SUBTITLE_MODE_LABELS,
+  SUBTITLE_MODES,
+  filterSubtitleText,
+  resolveIsAudio,
+} from './player/constants'
 import { runPlayerAction, type PlayerActionContext, type PlayerActionUI } from './player/actions'
 import './Player.css'
 
@@ -80,6 +87,7 @@ export default function PlayerPage() {
   const transcribingLabel = usePlayerStore((s) => s.transcriptionLabel)
 
   const [showShortcutHelp, setShowShortcutHelp] = useState(false)
+  const [subtitleMenuOpen, setSubtitleMenuOpen] = useState(false)
   const [partLoading, setPartLoading] = useState(false)
   // 右栏字幕面板默认收起，让舞台铺满；
   // 用户手动切换后以手动选择为准，切换素材时自动失效、回到默认规则
@@ -92,6 +100,21 @@ export default function PlayerPage() {
   const subtitleListRef = useRef<SubtitleListHandle>(null)
   const dragStateRef = useRef({ active: false, anchor: -1, current: -1 })
   const autoSubtitleRef = useRef<string | null>(null)
+
+  // 字幕显示菜单：点击外部或按 Esc 收起
+  useEffect(() => {
+    if (!subtitleMenuOpen) return
+    const close = () => setSubtitleMenuOpen(false)
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSubtitleMenuOpen(false)
+    }
+    document.addEventListener('click', close)
+    window.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('click', close)
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [subtitleMenuOpen])
 
   // 在线视频自动加载的只有平台现成字幕；没有字幕就保持空，由用户点「转录字幕」再跑 Whisper。
   // 历史、订阅、粘贴链接等入口最终都停留在播放页，集中处理避免重复加载官方字幕。
@@ -554,6 +577,55 @@ export default function PlayerPage() {
                 <ExternalLink />
                 <span>浏览器打开</span>
               </button>
+            )}
+            {filePath && (
+              <div className="relative">
+                <button
+                  type="button"
+                  className="pp-ghost-btn"
+                  title="字幕显示"
+                  aria-haspopup="menu"
+                  aria-expanded={subtitleMenuOpen}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    setSubtitleMenuOpen((open) => !open)
+                  }}
+                >
+                  <Captions />
+                  <span>
+                    {subtitleDisplayMode === 'off'
+                      ? '字幕已隐藏'
+                      : `字幕 · ${SUBTITLE_MODE_LABELS[subtitleDisplayMode]}`}
+                  </span>
+                </button>
+                {subtitleMenuOpen && (
+                  <div
+                    className="pp-menu"
+                    role="menu"
+                    aria-label="字幕显示"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    {SUBTITLE_MODES.map((mode) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={subtitleDisplayMode === mode}
+                        className="pp-menu-item"
+                        onClick={() => {
+                          usePlayerStore.getState().setSubtitleDisplayMode(mode)
+                          setSubtitleMenuOpen(false)
+                        }}
+                      >
+                        <span className="flex w-4 justify-center">
+                          {subtitleDisplayMode === mode && <Check className="h-3.5 w-3.5" />}
+                        </span>
+                        <span>{SUBTITLE_MODE_LABELS[mode]}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
             )}
             {filePath && (
               <button

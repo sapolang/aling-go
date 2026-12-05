@@ -3,7 +3,7 @@ import { Card } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Badge } from '@/components/ui/badge'
-import { BookmarkPlus, Check, Loader2 } from 'lucide-react'
+import { BookmarkPlus, Check, Loader2, Sparkles } from 'lucide-react'
 import { speak } from '@/lib/tts'
 import { useIsSpeaking } from '@/hooks/useSpeaking'
 import SpeakerIcon from '@/components/SpeakerIcon'
@@ -22,9 +22,11 @@ interface Props {
   sentence: string
   onClose: () => void
   onAdded?: () => void
+  /** 打开精读助手，针对当前单词继续提问 */
+  onAskAI?: (word: string, sentence: string) => void
 }
 
-export default function WordLookupModal({ word, sentence, onClose, onAdded }: Props) {
+export default function WordLookupModal({ word, sentence, onClose, onAdded, onAskAI }: Props) {
   const [loading, setLoading] = useState(true)
   const [entry, setEntry] = useState<DictEntry | null>(null)
   const [exists, setExists] = useState(false)
@@ -168,6 +170,16 @@ export default function WordLookupModal({ word, sentence, onClose, onAdded }: Pr
               </p>
             )}
             <div className="flex gap-2 justify-end mt-4">
+              {onAskAI && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="mr-auto"
+                  onClick={() => onAskAI(entry?.word || word, sentence)}
+                >
+                  <Sparkles className="h-4 w-4 mr-1" /> 问 AI
+                </Button>
+              )}
               <Button variant="outline" size="sm" onClick={onClose}>
                 关闭
               </Button>

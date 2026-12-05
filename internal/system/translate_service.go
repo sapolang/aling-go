@@ -95,6 +95,24 @@ type AIExplainData struct {
 	Pitfalls string `json:"pitfalls"`
 }
 
+// AIChatMessage 一条问答消息，用于把多轮对话历史回传给模型。
+type AIChatMessage struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+}
+
+// AIChatRequest 围绕当前句的多轮问答请求。
+type AIChatRequest struct {
+	// Sentence 当前正在精读的句子
+	Sentence string `json:"sentence"`
+	// Context 候选上下文（通常为本段或全文）
+	Context string `json:"context"`
+	// Question 本轮用户问题
+	Question string `json:"question"`
+	// History 之前的多轮对话，按时间顺序排列
+	History []AIChatMessage `json:"history"`
+}
+
 type AIService struct {
 	app   *application.App
 	store *config.Store
@@ -387,6 +405,108 @@ func (s *AIService) Explain(text, contextText string) AIExplainResult {
 	}
 	aiCachePut(key, aiKindExplain, cfg.Model, text, content)
 	return AIExplainResult{OK: true, Data: &data}
+}
+
+// --- 多轮问答 ---
+
+const aiChatSystemPrompt = `你是英语精读辅导老师，正在帮助中文母语学习者读懂一段英文材料。
+要求：
+1. 用中文回答，先给结论，再给必要解释，避免空泛
+2. 用户问某个词或短语时，说明它在当前句中的含义、词性和常见搭配
+3. 用户问句子结构或语法时，结合原句拆解，不要脱离原句泛泛而谈
+4. 需要时给出更自然的表达或简短例句，但不要堆砌
+5. 不确定就说明不确定，不要编造`
+
+// ChatStream 围绕当前句进行多轮问答。结果通过
+// ai:chat:chunk → ai:chat:done 事件流式推送给前端，方法本身立即返回。
+func (s *AIService) ChatStream(req AIChatRequest, reqID string) AIStreamResult {
+	question := strings.TrimSpace(req.Question)
+	if question == "" {
+		return AIStreamResult{Error: "问题为空"}
+	}
+	client, cfg, err := s.client()
+	if err != nil {
+		return AIStreamResult{Error: err.Error()}
+	}
+	go s.streamChat(client, cfg, req, reqID)
+	return AIStreamResult{}
+}
+
+func (s *AIService) streamChat(client *openai.Client, cfg AIConfig, req AIChatRequest, reqID string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+
+	msgs := []openai.ChatCompletionMessage{
+		{Role: openai.ChatMessageRoleSystem, Content: aiChatSystemPrompt},
+	}
+	if contextText := strings.TrimSpace(req.Context); contextText != "" {
+		msgs = append(msgs, openai.ChatCompletionMessage{
+			Role:    openai.ChatMessageRoleUser,
+			Content: "文章上下文（仅供理解）：\n" + contextText,
+		})
+	}
+	if sentence := strings.TrimSpace(req.Sentence); sentence != "" {
+		msgs = append(msgs, openai.ChatCompletionMessage{
+			Role:    openai.ChatMessageRoleUser,
+			Content: "当前句子：\n" + sentence,
+		})
+	}
+	for _, h := range req.History {
+		content := strings.TrimSpace(h.Content)
+		if content == "" {
+			continue
+		}
+		role := openai.ChatMessageRoleUser
+		if h.Role == "assistant" {
+			role = openai.ChatMessageRoleAssistant
+		}
+		msgs = append(msgs, openai.ChatCompletionMessage{Role: role, Content: content})
+	}
+	msgs = append(msgs, openai.ChatCompletionMessage{
+		Role:    openai.ChatMessageRoleUser,
+		Content: req.Question,
+	})
+
+	stream, err := client.CreateChatCompletionStream(ctx, openai.ChatCompletionRequest{
+		Model:       cfg.Model,
+		Messages:    msgs,
+		Temperature: 0.4,
+	})
+	if err != nil {
+		s.app.Event.Emit("ai:chat:done", map[string]string{"reqId": reqID, "error": err.Error()})
+		return
+	}
+	defer func() { _ = stream.Close() }()
+
+	var b strings.Builder
+	for {
+		resp, err := stream.Recv()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			s.app.Event.Emit("ai:chat:done", map[string]string{
+				"reqId": reqID, "text": b.String(), "error": err.Error(),
+			})
+			return
+		}
+		if len(resp.Choices) == 0 {
+			continue
+		}
+		delta := resp.Choices[0].Delta.Content
+		if delta == "" {
+			continue
+		}
+		b.WriteString(delta)
+		s.app.Event.Emit("ai:chat:chunk", map[string]string{"reqId": reqID, "delta": delta})
+	}
+
+	result := strings.TrimSpace(b.String())
+	if result == "" {
+		s.app.Event.Emit("ai:chat:done", map[string]string{"reqId": reqID, "error": "模型返回空内容"})
+		return
+	}
+	s.app.Event.Emit("ai:chat:done", map[string]string{"reqId": reqID, "text": result})
 }
 
 // 模型偶尔会包一层 ```json ``` 代码块，去掉后再解析

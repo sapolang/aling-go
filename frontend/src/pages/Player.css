@@ -362,11 +362,10 @@
   animation: pp-rise 0.5s cubic-bezier(0.2, 0.7, 0.2, 1) both;
 }
 
-/* 音频舞台：和视频共用舞台壳，背景换成声纹风格的深色渐变 */
+/* 音频舞台：和视频共用舞台壳，背景换成顶部青色辉光的深色底 */
 .pp-stage--audio {
   background:
-    radial-gradient(90% 120% at 50% 130%, hsl(var(--primary) / 0.2), transparent 62%),
-    radial-gradient(70% 90% at 105% -10%, hsl(var(--primary) / 0.16), transparent 60%), #070b10;
+    radial-gradient(circle at 50% 28%, rgba(45, 212, 191, 0.16), transparent 58%), #09090b;
   cursor: pointer;
 }
 
@@ -615,6 +614,127 @@
   animation-delay: var(--bar-delay);
 }
 
+/* 音频舞台中央的听音图案：同心圆 + 脉动光圈 */
+.pp-hero-rings {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 300px;
+  height: 300px;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  z-index: 0;
+  opacity: 0.9;
+}
+
+.pp-hero-ring {
+  position: absolute;
+  border-radius: 50%;
+  border: 1px solid rgba(45, 212, 191, 0.2);
+}
+
+.pp-hero-ring:nth-of-type(1) {
+  inset: 0;
+}
+
+.pp-hero-ring:nth-of-type(2) {
+  inset: 36px;
+  border-color: rgba(45, 212, 191, 0.15);
+}
+
+.pp-hero-ring:nth-of-type(3) {
+  inset: 72px;
+  border-color: rgba(45, 212, 191, 0.12);
+}
+
+.pp-hero-core {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  display: grid;
+  place-items: center;
+  width: 64px;
+  height: 64px;
+  margin: -32px 0 0 -32px;
+  border-radius: 50%;
+  background: rgba(45, 212, 191, 0.1);
+  color: rgb(94 234 212);
+}
+
+.pp-hero-pulse {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 120px;
+  height: 120px;
+  margin: -60px 0 0 -60px;
+  border-radius: 50%;
+  border: 1px solid rgba(45, 212, 191, 0.28);
+  animation: pp-hero-ping 3.2s ease-out infinite;
+}
+
+.pp-hero-pulse--2 {
+  animation-delay: 1.6s;
+}
+
+@keyframes pp-hero-ping {
+  0% {
+    transform: scale(0.55);
+    opacity: 0.5;
+  }
+  100% {
+    transform: scale(2.1);
+    opacity: 0;
+  }
+}
+
+/* 内联模式：跟在标题后、文字上方，保证耳朵图案可见 */
+.pp-hero-rings--inline {
+  position: relative;
+  left: auto;
+  top: auto;
+  width: 132px;
+  height: 132px;
+  margin: 0 auto;
+  transform: none;
+  flex: none;
+  opacity: 1;
+}
+
+.pp-hero-rings--inline .pp-hero-ring:nth-of-type(2) {
+  inset: 16px;
+}
+
+.pp-hero-rings--inline .pp-hero-ring:nth-of-type(3) {
+  inset: 32px;
+}
+
+.pp-hero-rings--inline .pp-hero-core {
+  width: 48px;
+  height: 48px;
+  margin: -24px 0 0 -24px;
+}
+
+.pp-hero-rings--inline .pp-hero-pulse {
+  width: 80px;
+  height: 80px;
+  margin: -40px 0 0 -40px;
+}
+
+/* 标题与当前句之间的居中区域 */
+.pp-deck-center {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 18px;
+  width: 100%;
+  margin: auto;
+}
+
+.pp-deck-center .pp-deck-sentence {
+  margin: 0;
+}
+
 .pp-deck-body {
   position: relative;
   z-index: 1;
@@ -835,6 +955,11 @@
 /* 画面字幕开关：控制条右上角、固定按钮左侧 */
 .pp-caption-toggle {
   right: 42px;
+}
+
+/* 听力页没有固定按钮，字幕开关单独占右下角 */
+.pp-caption-toggle--solo {
+  right: 10px;
 }
 
 .pp-caption-toggle[aria-pressed='false'] {
@@ -1411,6 +1536,26 @@
 
 .pp-text-btn:hover {
   background: hsl(var(--primary) / 0.16);
+}
+
+/* 听力模式底部字幕 */
+.pp-listen-caption {
+  position: absolute;
+  left: 50%;
+  bottom: 118px;
+  z-index: 4;
+  width: min(92%, 1040px);
+  padding: 8px 16px;
+  transform: translateX(-50%);
+  border-radius: 10px;
+  background: rgba(7, 11, 16, 0.72);
+  color: #f5f8fa;
+  font-family: var(--pp-serif);
+  font-size: clamp(16px, 1.8vw, 22px);
+  line-height: 1.5;
+  text-align: center;
+  pointer-events: none;
+  backdrop-filter: blur(8px);
 }
 
 .pp-transcript-hint {

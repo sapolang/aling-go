@@ -2,14 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import {
   ArrowLeft,
-  ChevronLeft,
-  ChevronRight,
+  BookOpen,
   Download,
   FileText,
+  Headphones,
   Loader2,
-  Pause,
-  Play,
   RotateCcw,
+  Sparkles,
   Volume2,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -28,8 +27,11 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { PdfPageView } from '@/components/PdfPageView'
+import ArticleAIPanel, { type ArticleAIPanelTarget } from '@/components/ArticleAIPanel'
+import ListeningStage from '@/components/ListeningStage'
 import { showToast } from '@/components/feedback'
 import { usePdfReadAloud } from '@/hooks/usePdfReadAloud'
+import { flattenSentences, firstSentenceOfParagraph, toSentenceParagraphs } from '@/lib/listenStage'
 import { TTS_VOICE_STORAGE_KEY as VOICE_STORAGE_KEY } from '@/lib/tts'
 import {
   loadPdfDocument,
@@ -40,8 +42,6 @@ import {
 import { useTtsInstallStore } from '@/stores/ttsInstallStore'
 import type { EngineStatus } from '@/types/api'
 import './PdfListenPlayer.css'
-
-const RATES = [0.6, 0.8, 1, 1.2, 1.5]
 
 // 页面缩放：0.75~2，步进 0.1。原 PDF 版式不变，只整体放大缩小。
 const SCALE_MIN = 0.75
@@ -90,7 +90,6 @@ export default function PdfListenPlayer() {
     () => localStorage.getItem(VOICE_STORAGE_KEY) || 'en-US-AriaNeural',
   )
   const [status, setStatus] = useState<EngineStatus | null>(null)
-  const [autoFollow, setAutoFollow] = useState(true)
   const [installOpen, setInstallOpen] = useState(false)
   const installing = useTtsInstallStore((s) => s.installing)
   const installMessage = useTtsInstallStore((s) => s.message)
@@ -98,6 +97,11 @@ export default function PdfListenPlayer() {
   const [resumeIndex, setResumeIndex] = useState(0)
   const [scale, setScale] = useState(DEFAULT_SCALE)
   const [docVersion, setDocVersion] = useState(0)
+  const [stage, setStage] = useState<'read' | 'listen'>('read')
+  const [aiTarget, setAiTarget] = useState<ArticleAIPanelTarget | null>(null)
+  // 阅读阶段点击的句子（全局句下标），用于高亮和定位
+  const [selectedSentence, setSelectedSentence] = useState<number | null>(null)
+  const [listenLoop, setListenLoop] = useState(false)
 
   const scrollRef = useRef<HTMLDivElement>(null)
   const readerRef = useRef<PdfDocumentData | null>(null)
@@ -113,6 +117,10 @@ export default function PdfListenPlayer() {
   const paragraphs = useMemo(() => reader?.paragraphs ?? [], [reader])
   const paragraphsRef = useRef(paragraphs)
   paragraphsRef.current = paragraphs
+
+  // 听力阶段把每句当成独立播放单元，便于逐句回听
+  const listenSentences = useMemo(() => flattenSentences(paragraphs), [paragraphs])
+  const listenParagraphs = useMemo(() => toSentenceParagraphs(listenSentences), [listenSentences])
 
   const sentencesByPage = useMemo(() => {
     const map = new Map<number, PdfSentenceSpan[]>()
@@ -154,6 +162,17 @@ export default function PdfListenPlayer() {
     [saveProgress],
   )
 
+  // 听力阶段回报的是逐句下标，换算成原文全局句下标再落库。
+  const handleListenIndex = useCallback(
+    (listenIdx: number) => {
+      const item = listenSentences[listenIdx]
+      if (!item) return
+      const paragraph = paragraphsRef.current[item.paragraphIndex]
+      saveProgress((paragraph?.firstSentence ?? 0) + item.sentenceOffset)
+    },
+    [listenSentences, saveProgress],
+  )
+
   const sourceKey = `${path}#${docVersion}`
   const player = usePdfReadAloud({
     paragraphs,
@@ -163,20 +182,15 @@ export default function PdfListenPlayer() {
     onIndexChange: handleIndexChange,
     onError: (message) => showToast(message, 'warning'),
   })
-  const {
-    index,
-    sentenceIndex,
-    playing,
-    loading: audioLoading,
-    engine,
-    rate,
-    playAt,
-    seek,
-    toggle,
-    next,
-    prev,
-    setRate,
-  } = player
+  const listener = usePdfReadAloud({
+    paragraphs: listenParagraphs,
+    voice,
+    sourceKey: `${sourceKey}#listen`,
+    repeat: listenLoop,
+    onIndexChange: handleListenIndex,
+    onError: (message) => showToast(message, 'warning'),
+  })
+  const { index, sentenceIndex, seek } = player
 
   const globalSentenceIndex = paragraphs[index]
     ? paragraphs[index].firstSentence + sentenceIndex
@@ -220,6 +234,7 @@ export default function PdfListenPlayer() {
         }
         readerRef.current = data
         setReader(data)
+        setSelectedSentence(null)
         const lastSentence = loadResult?.document?.lastSentence ?? 0
         setResumeIndex(findParagraphIndex(data.paragraphs, lastSentence))
         progressIndexRef.current = lastSentence
@@ -256,31 +271,14 @@ export default function PdfListenPlayer() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [path, docVersion])
 
-  // 打开后把游标定位到上次停下的段落，但不自动播放。
+  // 打开后把游标定位到上次停下的段落，但不自动播放；听力定位到该段首句。
   useEffect(() => {
     if (!reader || paragraphs.length === 0) return
     if (seekedRef.current === sourceKey) return
     seekedRef.current = sourceKey
     seek(resumeIndex)
-  }, [reader, paragraphs, resumeIndex, seek, sourceKey])
-
-  // 跟随朗读：滚到当前句所在页的句子位置。
-  useEffect(() => {
-    if (!autoFollow || !reader) return
-    const sentence = reader.sentences[globalSentenceIndex]
-    if (!sentence) return
-    const timer = setTimeout(() => {
-      const container = scrollRef.current
-      const pageEl = container?.querySelector<HTMLElement>(`[data-page="${sentence.page}"]`)
-      if (!container || !pageEl) return
-      const firstRect = sentence.parts
-        .map((part) => reader.items[part.itemIndex])
-        .find((item) => item && item.page === sentence.page)?.rect
-      const top = pageEl.offsetTop + (firstRect?.y ?? 0) * scale - 110
-      container.scrollTo({ top: Math.max(0, top), behavior: 'smooth' })
-    }, 80)
-    return () => clearTimeout(timer)
-  }, [globalSentenceIndex, autoFollow, reader, scale])
+    listener.seek(firstSentenceOfParagraph(listenSentences, resumeIndex))
+  }, [reader, paragraphs, resumeIndex, seek, listener, listenSentences, sourceKey])
 
   // 离开页面时立即落盘，避免最后一段进度丢失。
   useEffect(() => {
@@ -300,7 +298,7 @@ export default function PdfListenPlayer() {
     }
   }, [])
 
-  // 键盘快捷键：空格播放/暂停，左右切段，+/- 缩放页面。
+  // 键盘快捷键：听力阶段控制播放，阅读阶段只保留页面缩放。
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return
@@ -312,15 +310,17 @@ export default function PdfListenPlayer() {
         return
       }
       if (installOpen) return
-      if (e.code === 'Space') {
-        e.preventDefault()
-        toggle()
-      } else if (e.key === 'ArrowLeft') {
-        e.preventDefault()
-        prev()
-      } else if (e.key === 'ArrowRight') {
-        e.preventDefault()
-        next()
+      if (stage === 'listen') {
+        if (e.code === 'Space') {
+          e.preventDefault()
+          listener.toggle()
+        } else if (e.key === 'ArrowLeft') {
+          e.preventDefault()
+          listener.prev()
+        } else if (e.key === 'ArrowRight') {
+          e.preventDefault()
+          listener.next()
+        }
       } else if (e.code === 'Equal' || e.code === 'NumpadAdd') {
         e.preventDefault()
         adjustScale(SCALE_STEP)
@@ -331,7 +331,18 @@ export default function PdfListenPlayer() {
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [adjustScale, installOpen, next, prev, toggle])
+  }, [adjustScale, installOpen, listener, stage])
+
+  const switchStage = (nextStage: 'read' | 'listen') => {
+    if (nextStage === stage) return
+    player.pause()
+    listener.pause()
+    setAiTarget(null)
+    if (nextStage === 'listen') {
+      listener.seek(firstSentenceOfParagraph(listenSentences, player.index))
+    }
+    setStage(nextStage)
+  }
 
   const handleVoiceChange = (nextVoice: string) => {
     setVoice(nextVoice)
@@ -349,13 +360,26 @@ export default function PdfListenPlayer() {
     }
   }
 
+  // 阅读阶段点击句子：记录阅读位置并交给精读助手
   const handleSentenceClick = useCallback(
     (sentence: PdfSentenceSpan) => {
       const paragraphIndex = paragraphs.findIndex((p) => p.number === sentence.paragraph)
-      if (paragraphIndex >= 0) playAt(paragraphIndex)
+      if (paragraphIndex >= 0) seek(paragraphIndex)
+      setSelectedSentence(sentence.index)
+      const paragraph = paragraphs[paragraphIndex]
+      setAiTarget({ text: sentence.text, context: paragraph?.text || sentence.text })
     },
-    [paragraphs, playAt],
+    [paragraphs, seek],
   )
+
+  // 从当前朗读位置打开精读助手，给句子级提问一个明确入口
+  const openCurrentAI = () => {
+    const paragraph = paragraphs[player.index]
+    if (!paragraph) return
+    const text =
+      paragraph.sentences[player.sentenceIndex] ?? paragraph.sentences[0] ?? paragraph.text
+    setAiTarget({ text, context: paragraph.text })
+  }
 
   const handleViewPdf = () => {
     if (!path) return
@@ -385,8 +409,11 @@ export default function PdfListenPlayer() {
     () => [...(status?.edgeVoices ?? []), ...(status?.localModels ?? [])],
     [status],
   )
-  const activePage = reader?.sentences[globalSentenceIndex]?.page ?? 0
-  const engineLabel = ENGINE_LABELS[engine] || '准备就绪'
+  // 阅读阶段优先高亮用户点选的句子，没有点选时跟随阅读位置
+  const displaySentenceIndex =
+    stage === 'read' && selectedSentence != null ? selectedSentence : globalSentenceIndex
+  const activePage = reader?.sentences[displaySentenceIndex]?.page ?? 0
+  const engineLabel = ENGINE_LABELS[listener.engine] || '准备就绪'
 
   if (loading) {
     return (
@@ -446,6 +473,36 @@ export default function PdfListenPlayer() {
         </div>
 
         <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
+          <Button
+            variant="ghost"
+            size="sm"
+            className="h-8 text-xs"
+            onClick={openCurrentAI}
+            disabled={paragraphs.length === 0}
+          >
+            <Sparkles className="mr-1 h-3.5 w-3.5" />
+            AI 精读
+          </Button>
+          <div className="flex items-center gap-0.5 rounded-md border p-0.5">
+            <Button
+              variant={stage === 'read' ? 'secondary' : 'ghost'}
+              size="sm"
+              className="h-7 text-xs"
+              onClick={() => switchStage('read')}
+            >
+              <BookOpen className="mr-1 h-3.5 w-3.5" />
+              阅读
+            </Button>
+            <Button
+              variant={stage === 'listen' ? 'secondary' : 'ghost'}
+              size="sm"
+              className="h-7 text-xs"
+              onClick={() => switchStage('listen')}
+            >
+              <Headphones className="mr-1 h-3.5 w-3.5" />
+              听力
+            </Button>
+          </div>
           <Select value={voice} onValueChange={handleVoiceChange}>
             <SelectTrigger className="h-8 w-48 text-xs" title="朗读发音">
               <Volume2 className="mr-1 h-3.5 w-3.5 shrink-0" />
@@ -496,111 +553,47 @@ export default function PdfListenPlayer() {
         </div>
       </header>
 
-      <div className="pdf-listen-controls">
-        <div className="flex items-center gap-1">
-          <Button
-            variant="outline"
-            size="icon"
-            className="h-9 w-9"
-            title="上一段（←）"
-            onClick={prev}
-            disabled={paragraphs.length === 0}
-          >
-            <ChevronLeft className="h-4 w-4" />
-          </Button>
-          <Button
-            size="icon"
-            className="h-10 w-10 rounded-full"
-            title={playing ? '暂停（空格）' : '播放（空格）'}
-            onClick={toggle}
-            disabled={paragraphs.length === 0}
-          >
-            {audioLoading ? (
-              <Loader2 className="h-5 w-5 animate-spin" />
-            ) : playing ? (
-              <Pause className="h-5 w-5" />
-            ) : (
-              <Play className="h-5 w-5" />
-            )}
-          </Button>
-          <Button
-            variant="outline"
-            size="icon"
-            className="h-9 w-9"
-            title="下一段（→）"
-            onClick={next}
-            disabled={paragraphs.length === 0}
-          >
-            <ChevronRight className="h-4 w-4" />
-          </Button>
-        </div>
-
-        <div className="pdf-listen-divider" />
-
-        <div className="flex items-center gap-1.5">
-          <span className="pdf-listen-label">语速</span>
-          {RATES.map((value) => (
+      {stage === 'read' && (
+        <div className="pdf-listen-controls">
+          <div className="flex items-center gap-1.5">
+            <span className="pdf-listen-label">缩放</span>
             <button
               type="button"
-              key={value}
-              className={`pdf-pill ${Math.abs(rate - value) < 0.001 ? 'is-active' : ''}`}
-              onClick={() => setRate(value)}
+              className="pdf-pill"
+              title="缩小页面（-）"
+              aria-label="缩小页面"
+              disabled={scale <= SCALE_MIN}
+              onClick={() => adjustScale(-SCALE_STEP)}
             >
-              {value}x
+              A-
             </button>
-          ))}
+            <span className="pdf-font-scale-value">{Math.round(scale * 100)}%</span>
+            <button
+              type="button"
+              className="pdf-pill"
+              title="放大页面（+）"
+              aria-label="放大页面"
+              disabled={scale >= SCALE_MAX}
+              onClick={() => adjustScale(SCALE_STEP)}
+            >
+              A+
+            </button>
+          </div>
+
+          <div className="ml-auto flex items-center gap-3 text-xs text-muted-foreground">
+            <span className="tabular-nums">
+              {paragraphs.length === 0 ? '0 / 0' : `${index + 1} / ${paragraphs.length}`}
+            </span>
+            {activePage > 0 && <span className="tabular-nums">P.{activePage}</span>}
+          </div>
         </div>
+      )}
 
-        <div className="pdf-listen-divider" />
-
-        <div className="flex items-center gap-1.5">
-          <span className="pdf-listen-label">缩放</span>
-          <button
-            type="button"
-            className="pdf-pill"
-            title="缩小页面（-）"
-            aria-label="缩小页面"
-            disabled={scale <= SCALE_MIN}
-            onClick={() => adjustScale(-SCALE_STEP)}
-          >
-            A-
-          </button>
-          <span className="pdf-font-scale-value">{Math.round(scale * 100)}%</span>
-          <button
-            type="button"
-            className="pdf-pill"
-            title="放大页面（+）"
-            aria-label="放大页面"
-            disabled={scale >= SCALE_MAX}
-            onClick={() => adjustScale(SCALE_STEP)}
-          >
-            A+
-          </button>
-        </div>
-
-        <div className="pdf-listen-divider" />
-
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            className={`pdf-pill ${autoFollow ? 'is-active' : ''}`}
-            aria-pressed={autoFollow}
-            title="自动滚动到正在朗读的句子"
-            onClick={() => setAutoFollow((v) => !v)}
-          >
-            跟随
-          </button>
-        </div>
-
-        <div className="ml-auto flex items-center gap-3 text-xs text-muted-foreground">
-          <span className="tabular-nums">
-            {paragraphs.length === 0 ? '0 / 0' : `${index + 1} / ${paragraphs.length}`}
-          </span>
-          {activePage > 0 && <span className="tabular-nums">P.{activePage}</span>}
-        </div>
-      </div>
-
-      <div ref={scrollRef} className="pdf-page-scroll">
+      <div
+        ref={scrollRef}
+        className="pdf-page-scroll"
+        style={{ display: stage === 'read' ? undefined : 'none' }}
+      >
         {paragraphs.length === 0 && (
           <p className="pdf-no-text">这份 PDF 没有可提取的文字，页面仍可查看，但无法朗读。</p>
         )}
@@ -612,15 +605,49 @@ export default function PdfListenPlayer() {
             scale={scale}
             sentences={sentencesByPage.get(pageNo) ?? []}
             items={reader.items}
-            activeSentenceIndex={globalSentenceIndex}
+            activeSentenceIndex={displaySentenceIndex}
             onSentenceClick={handleSentenceClick}
           />
         ))}
       </div>
 
-      <p className="pdf-listen-hint">
-        空格播放/暂停 · ←/→ 切段 · +/- 缩放 · 点击页面上的句子从该段连播
-      </p>
+      {stage === 'listen' && (
+        <ListeningStage
+          title={routeState.name || path.split('/').pop() || 'PDF 听力'}
+          paragraphLabel={
+            listenSentences[listener.index]
+              ? `第 ${listenSentences[listener.index].paragraphIndex + 1} 段`
+              : ''
+          }
+          total={listenParagraphs.length}
+          index={listener.index}
+          sentence={listenSentences[listener.index]?.text || ''}
+          sentences={listenSentences.map((item) => item.text)}
+          playing={listener.playing}
+          loading={listener.loading}
+          rate={listener.rate}
+          loop={listenLoop}
+          engineLabel={ENGINE_LABELS[listener.engine] || ''}
+          onToggle={listener.toggle}
+          onPrev={listener.prev}
+          onNext={listener.next}
+          onReplay={() => listener.playAt(listener.index)}
+          onRateChange={listener.setRate}
+          onSeek={(i) => (listener.playing ? listener.playAt(i) : listener.seek(i))}
+          onSelect={(i) => (listener.playing ? listener.playAt(i) : listener.seek(i))}
+          onToggleLoop={() => setListenLoop((v) => !v)}
+        />
+      )}
+
+      {stage === 'read' && (
+        <p className="pdf-listen-hint">+/- 缩放 · 点击页面上的句子查看 AI 精读</p>
+      )}
+
+      <ArticleAIPanel
+        key={`${aiTarget?.text ?? ''}\u0000${aiTarget?.context ?? ''}`}
+        target={aiTarget}
+        onClose={() => setAiTarget(null)}
+      />
 
       <Dialog open={installOpen} onOpenChange={setInstallOpen}>
         <DialogContent className="max-w-md">

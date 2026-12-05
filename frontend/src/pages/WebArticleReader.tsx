@@ -3,13 +3,12 @@ import type { ReactNode } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import {
   ArrowLeft,
-  ChevronLeft,
-  ChevronRight,
+  BookOpen,
   Download,
   ExternalLink,
+  Headphones,
   Loader2,
-  Pause,
-  Play,
+  Sparkles,
   Volume2,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -23,16 +22,17 @@ import {
 import { showToast } from '@/components/feedback'
 import WordHoverCard from '@/components/WordHoverCard'
 import WordLookupModal from '@/components/WordLookupModal'
+import ArticleAIPanel, { type ArticleAIPanelTarget } from '@/components/ArticleAIPanel'
+import ListeningStage from '@/components/ListeningStage'
 import { usePdfReadAloud, type ReadAloudParagraph } from '@/hooks/usePdfReadAloud'
 import { useTextWordHover } from '@/hooks/useTextWordHover'
+import { flattenSentences, firstSentenceOfParagraph, toSentenceParagraphs } from '@/lib/listenStage'
 import { TTS_VOICE_STORAGE_KEY as VOICE_STORAGE_KEY } from '@/lib/tts'
 import { isSavedWord as isSavedWordShared } from '@/lib/wordMatch'
 import { useWordStore } from '@/stores/wordStore'
 import { useTtsInstallStore } from '@/stores/ttsInstallStore'
 import type { EngineStatus, WebArticle, WebArticleBlock, WebArticleSentence } from '@/types/api'
 import './WebArticleReader.css'
-
-const RATES = [0.6, 0.8, 1, 1.2, 1.5]
 
 // 块类型 → HTML 标签。h1/h2/h3 对应文章各级标题，列表项用 p + CSS 圆点。
 const BLOCK_TAGS: Record<string, 'h1' | 'h2' | 'h3' | 'p' | 'blockquote'> = {
@@ -141,8 +141,11 @@ export default function WebArticleReader() {
     () => localStorage.getItem(VOICE_STORAGE_KEY) || 'en-US-AriaNeural',
   )
   const [status, setStatus] = useState<EngineStatus | null>(null)
-  const [autoFollow, setAutoFollow] = useState(true)
   const [installOpen, setInstallOpen] = useState(false)
+  const [stage, setStage] = useState<'read' | 'listen'>('read')
+  const [aiTarget, setAiTarget] = useState<ArticleAIPanelTarget | null>(null)
+  const [selectedSentenceKey, setSelectedSentenceKey] = useState('')
+  const [listenLoop, setListenLoop] = useState(false)
   const installing = useTtsInstallStore((s) => s.installing)
   const installMessage = useTtsInstallStore((s) => s.message)
   const installPct = useTtsInstallStore((s) => s.progress)
@@ -155,6 +158,10 @@ export default function WebArticleReader() {
   const paragraphs = useMemo(() => toReadParagraphs(blocks), [blocks])
   const sentenceCount = paragraphs.reduce((sum, p) => sum + p.sentences.length, 0)
 
+  // 听力阶段把每句当成独立播放单元，便于逐句回听
+  const listenSentences = useMemo(() => flattenSentences(paragraphs), [paragraphs])
+  const listenParagraphs = useMemo(() => toSentenceParagraphs(listenSentences), [listenSentences])
+
   const savedWordList = useWordStore((s) => s.words)
   const loadWords = useWordStore((s) => s.loadWords)
   const savedWords = useMemo(
@@ -165,32 +172,50 @@ export default function WebArticleReader() {
     void loadWords()
   }, [loadWords])
 
+  const handleListenIndex = useCallback(
+    (sentenceIndexInListen: number) => {
+      if (!path) return
+      const item = listenSentences[sentenceIndexInListen]
+      if (!item) return
+      void window.api.historyUpdatePosition(
+        path,
+        item.paragraphIndex + 1,
+        Math.max(paragraphs.length, 1),
+      )
+    },
+    [listenSentences, paragraphs.length, path],
+  )
+
   const player = usePdfReadAloud({
     paragraphs,
     voice,
-    sourceKey: path || url,
+    sourceKey: `${path || url}#read`,
     onError: (message) => showToast(message, 'warning'),
   })
-  const {
-    index,
-    sentenceIndex,
-    playing,
-    loading: audioLoading,
-    engine,
-    rate,
-    playAt,
-    seek,
-    toggle,
-    next,
-    prev,
-    setRate,
-  } = player
+  const listener = usePdfReadAloud({
+    paragraphs: listenParagraphs,
+    voice,
+    sourceKey: `${path || url}#listen`,
+    repeat: listenLoop,
+    onIndexChange: handleListenIndex,
+    onError: (message) => showToast(message, 'warning'),
+  })
+  const { index, sentenceIndex, seek } = player
+
+  const switchStage = (nextStage: 'read' | 'listen') => {
+    if (nextStage === stage) return
+    player.pause()
+    listener.pause()
+    setAiTarget(null)
+    setSelectedSentenceKey('')
+    if (nextStage === 'listen') {
+      listener.seek(firstSentenceOfParagraph(listenSentences, player.index))
+    }
+    setStage(nextStage)
+  }
 
   const wordHover = useTextWordHover({
     isSavedWord: (part) => isSavedWordShared(part, savedWords),
-    onWordOpen: () => {
-      if (playing) player.pause()
-    },
   })
 
   // 加载正文与 TTS 引擎状态
@@ -253,31 +278,22 @@ export default function WebArticleReader() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [path, url])
 
-  // 恢复上次朗读进度
+  // 恢复上次朗读进度：阅读定位到段，听力定位到该段首句
   useEffect(() => {
     if (loading || !article || restoreRef.current == null) return
     const target = restoreRef.current
     restoreRef.current = null
     seek(target)
-  }, [loading, article, seek])
+    listener.seek(firstSentenceOfParagraph(listenSentences, target))
+  }, [loading, article, seek, listener, listenSentences])
 
-  // 朗读进度写入学习历史：position 用 1-based 段号，duration 用总段数
+  // 阅读阶段把朗读进度写入学习历史：position 用 1-based 段号，duration 用总段数
   useEffect(() => {
-    if (!path || loading || paragraphs.length === 0) return
+    if (!path || loading || stage !== 'read' || paragraphs.length === 0) return
     void window.api.historyUpdatePosition(path, index + 1, paragraphs.length)
-  }, [path, loading, index, paragraphs.length])
+  }, [path, loading, stage, index, paragraphs.length])
 
-  // 跟随朗读：滚动到当前段
-  useEffect(() => {
-    if (!autoFollow || loading) return
-    const timer = setTimeout(() => {
-      const el = paragraphRefs.current.get(index)
-      el?.scrollIntoView({ behavior: 'smooth', block: 'center' })
-    }, 80)
-    return () => clearTimeout(timer)
-  }, [index, autoFollow, loading])
-
-  // 键盘快捷键：空格播放/暂停，左右切段
+  // 键盘快捷键只在听力阶段生效，阅读阶段不占用空格/方向键
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return
@@ -288,21 +304,21 @@ export default function WebArticleReader() {
       ) {
         return
       }
-      if (installOpen) return
+      if (installOpen || stage !== 'listen') return
       if (e.code === 'Space') {
         e.preventDefault()
-        toggle()
+        listener.toggle()
       } else if (e.key === 'ArrowLeft') {
         e.preventDefault()
-        prev()
+        listener.prev()
       } else if (e.key === 'ArrowRight') {
         e.preventDefault()
-        next()
+        listener.next()
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [installOpen, next, prev, toggle])
+  }, [installOpen, listener, stage])
 
   const handleVoiceChange = (nextVoice: string) => {
     setVoice(nextVoice)
@@ -320,8 +336,25 @@ export default function WebArticleReader() {
     }
   }
 
-  const handleSentenceClick = (paragraphIndex: number) => {
-    playAt(paragraphIndex)
+  // 阅读阶段点击句子：记录阅读位置和高亮，并交给精读助手
+  const handleSentenceClick = (
+    readIndex: number,
+    sentence: WebArticleSentence,
+    paragraphText: string,
+    sentenceKey: string,
+  ) => {
+    if (readIndex >= 0) seek(readIndex)
+    setSelectedSentenceKey(sentenceKey)
+    setAiTarget({ text: sentence.text, context: paragraphText })
+  }
+
+  // 从当前朗读位置打开精读助手，给句子级提问一个明确入口
+  const openCurrentAI = () => {
+    const paragraph = paragraphs[player.index]
+    if (!paragraph) return
+    const text =
+      paragraph.sentences[player.sentenceIndex] ?? paragraph.sentences[0] ?? paragraph.text
+    setAiTarget({ text, context: paragraph.text })
   }
 
   const handleOpenOriginal = () => {
@@ -333,7 +366,7 @@ export default function WebArticleReader() {
     () => [...(status?.edgeVoices ?? []), ...(status?.localModels ?? [])],
     [status],
   )
-  const engineLabel = ENGINE_LABELS[engine] || '准备就绪'
+  const engineLabel = ENGINE_LABELS[listener.engine] || '准备就绪'
 
   if (loading) {
     return (
@@ -392,6 +425,36 @@ export default function WebArticleReader() {
         </div>
 
         <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
+          <Button
+            variant="ghost"
+            size="sm"
+            className="h-8 text-xs"
+            onClick={openCurrentAI}
+            disabled={paragraphs.length === 0}
+          >
+            <Sparkles className="mr-1 h-3.5 w-3.5" />
+            AI 精读
+          </Button>
+          <div className="flex items-center gap-0.5 rounded-md border p-0.5">
+            <Button
+              variant={stage === 'read' ? 'secondary' : 'ghost'}
+              size="sm"
+              className="h-7 text-xs"
+              onClick={() => switchStage('read')}
+            >
+              <BookOpen className="mr-1 h-3.5 w-3.5" />
+              阅读
+            </Button>
+            <Button
+              variant={stage === 'listen' ? 'secondary' : 'ghost'}
+              size="sm"
+              className="h-7 text-xs"
+              onClick={() => switchStage('listen')}
+            >
+              <Headphones className="mr-1 h-3.5 w-3.5" />
+              听力
+            </Button>
+          </div>
           <Select value={voice} onValueChange={handleVoiceChange}>
             <SelectTrigger className="h-8 w-48 text-xs" title="朗读发音">
               <Volume2 className="mr-1 h-3.5 w-3.5 shrink-0" />
@@ -427,78 +490,43 @@ export default function WebArticleReader() {
         </div>
       </header>
 
-      <div className="wa-controls">
-        <div className="flex items-center gap-1">
-          <Button
-            variant="outline"
-            size="icon"
-            className="h-9 w-9"
-            title="上一段（←）"
-            onClick={prev}
-            disabled={paragraphs.length === 0}
-          >
-            <ChevronLeft className="h-4 w-4" />
-          </Button>
-          <Button
-            size="icon"
-            className="h-10 w-10 rounded-full"
-            title={playing ? '暂停（空格）' : '播放（空格）'}
-            onClick={toggle}
-            disabled={paragraphs.length === 0}
-          >
-            {audioLoading ? (
-              <Loader2 className="h-5 w-5 animate-spin" />
-            ) : playing ? (
-              <Pause className="h-5 w-5" />
-            ) : (
-              <Play className="h-5 w-5" />
-            )}
-          </Button>
-          <Button
-            variant="outline"
-            size="icon"
-            className="h-9 w-9"
-            title="下一段（→）"
-            onClick={next}
-            disabled={paragraphs.length === 0}
-          >
-            <ChevronRight className="h-4 w-4" />
-          </Button>
-        </div>
+      {stage === 'listen' && (
+        <ListeningStage
+          title={article.title || '网页听力'}
+          paragraphLabel={
+            listenSentences[listener.index]
+              ? `第 ${listenSentences[listener.index].paragraphIndex + 1} 段`
+              : ''
+          }
+          total={listenParagraphs.length}
+          index={listener.index}
+          sentence={listenSentences[listener.index]?.text || ''}
+          sentences={listenSentences.map((item) => item.text)}
+          playing={listener.playing}
+          loading={listener.loading}
+          rate={listener.rate}
+          loop={listenLoop}
+          engineLabel={ENGINE_LABELS[listener.engine] || ''}
+          onToggle={listener.toggle}
+          onPrev={listener.prev}
+          onNext={listener.next}
+          onReplay={() => listener.playAt(listener.index)}
+          onRateChange={listener.setRate}
+          onSeek={(i) => (listener.playing ? listener.playAt(i) : listener.seek(i))}
+          onSelect={(i) => (listener.playing ? listener.playAt(i) : listener.seek(i))}
+          onToggleLoop={() => setListenLoop((v) => !v)}
+        />
+      )}
 
-        <div className="wa-divider" />
-
-        <div className="flex items-center gap-1.5">
-          <span className="wa-label">语速</span>
-          {RATES.map((value) => (
-            <button
-              type="button"
-              key={value}
-              className={`wa-pill ${Math.abs(rate - value) < 0.001 ? 'is-active' : ''}`}
-              onClick={() => setRate(value)}
-            >
-              {value}x
-            </button>
-          ))}
-        </div>
-
-        <div className="wa-divider" />
-
-        <label className="flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground">
-          <input
-            type="checkbox"
-            checked={autoFollow}
-            onChange={(e) => setAutoFollow(e.target.checked)}
-          />
-          跟随朗读
-        </label>
-      </div>
-
-      <div className="wa-body" ref={scrollRef}>
+      <div
+        className="wa-body"
+        ref={scrollRef}
+        style={{ display: stage === 'read' ? undefined : 'none' }}
+      >
         <article className="wa-article">
           {blocks.map((block, blockIndex) => {
             const readIndex = blockReadIndex(blocks, blockIndex)
-            const active = readIndex >= 0 && readIndex === index
+            const isActiveParagraph = readIndex >= 0 && readIndex === index
             if (block.kind === 'img' && block.imageUrl) {
               return (
                 <figure key={`block-${blockIndex}`} className="wa-figure">
@@ -520,26 +548,31 @@ export default function WebArticleReader() {
                   if (el) paragraphRefs.current.set(readIndex + 1, el)
                   else paragraphRefs.current.delete(readIndex + 1)
                 }}
-                className={`wa-block wa-block-${block.kind} ${active ? 'is-active' : ''}`}
-                onClick={() => readIndex >= 0 && seek(readIndex)}
+                className={`wa-block wa-block-${block.kind} ${isActiveParagraph ? 'is-active' : ''}`}
+                onClick={() => {
+                  setSelectedSentenceKey('')
+                  if (readIndex >= 0) seek(readIndex)
+                }}
               >
                 {sentences.map((sentence, sentenceIndexInBlock) => {
-                  const isCurrent = active && sentenceIndex === sentenceIndexInBlock
+                  const sentenceKey = `${blockIndex}-${sentenceIndexInBlock}`
+                  const isCurrent = selectedSentenceKey === sentenceKey
                   return (
                     <span
-                      key={`${blockIndex}-${sentenceIndexInBlock}`}
+                      key={sentenceKey}
                       className={`wa-sentence ${isCurrent ? 'is-current' : ''}`}
                       onClick={(e) => {
                         e.stopPropagation()
-                        handleSentenceClick(readIndex)
+                        handleSentenceClick(
+                          readIndex,
+                          sentence,
+                          sentences.map((item) => item.text).join(' '),
+                          sentenceKey,
+                        )
                       }}
-                      title="点击从本句朗读"
+                      title="点击查看 AI 精读"
                     >
-                      {renderStyledSentence(
-                        sentence,
-                        `${blockIndex}-${sentenceIndexInBlock}`,
-                        wordHover.renderWords,
-                      )}{' '}
+                      {renderStyledSentence(sentence, sentenceKey, wordHover.renderWords)}{' '}
                     </span>
                   )
                 })}
@@ -563,8 +596,18 @@ export default function WebArticleReader() {
           word={wordHover.selectedWord}
           sentence={wordHover.currentSentence}
           onClose={wordHover.closeLookup}
+          onAskAI={(word, sentence) => {
+            wordHover.closeLookup()
+            setAiTarget({ text: word, context: sentence })
+          }}
         />
       )}
+
+      <ArticleAIPanel
+        key={`${aiTarget?.text ?? ''}\u0000${aiTarget?.context ?? ''}`}
+        target={aiTarget}
+        onClose={() => setAiTarget(null)}
+      />
 
       {installOpen && (
         <div className="wa-install-backdrop" onClick={() => setInstallOpen(false)}>

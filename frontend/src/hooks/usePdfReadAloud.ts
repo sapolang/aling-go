@@ -21,6 +21,8 @@ export interface UsePdfReadAloudOptions {
   sourceKey: string
   /** 初始段落下标（0 开始），来自上次阅读进度 */
   initialIndex?: number
+  /** 单段循环：每次读完后重复当前段（听力模式用来循环当前句） */
+  repeat?: boolean
   onIndexChange?: (index: number) => void
   onError?: (message: string) => void
 }
@@ -72,6 +74,7 @@ export function usePdfReadAloud({
   voice,
   sourceKey,
   initialIndex = 0,
+  repeat = false,
   onIndexChange,
   onError,
 }: UsePdfReadAloudOptions): PdfReadAloudHandle {
@@ -97,11 +100,13 @@ export function usePdfReadAloud({
   const currentKeyRef = useRef('')
   const onIndexChangeRef = useRef(onIndexChange)
   const onErrorRef = useRef(onError)
+  const repeatRef = useRef(repeat)
 
   paragraphsRef.current = paragraphs
   voiceRef.current = voice
   onIndexChangeRef.current = onIndexChange
   onErrorRef.current = onError
+  repeatRef.current = repeat
 
   const cacheKey = useCallback((text: string) => `${voiceRef.current}\u0000${text}`, [])
 
@@ -273,10 +278,12 @@ export function usePdfReadAloud({
         return
       }
       const nextIndex = clampIndex(target, list.length)
+      const previousIndex = indexRef.current
       indexRef.current = nextIndex
       setIndex(nextIndex)
       setSentenceIndex(0)
-      onIndexChangeRef.current?.(nextIndex)
+      // 重复播放同一段时不再重复回报进度，避免循环时反复写历史
+      if (previousIndex !== nextIndex) onIndexChangeRef.current?.(nextIndex)
       setLoading(true)
 
       const paragraph = list[nextIndex]
@@ -332,6 +339,10 @@ export function usePdfReadAloud({
 
   afterParagraphRef.current = (current: number, token: number) => {
     if (token !== tokenRef.current) return
+    if (repeatRef.current && paragraphsRef.current.length > 0) {
+      void startParagraph(current, token)
+      return
+    }
     const next = current + 1
     if (next >= paragraphsRef.current.length) {
       finish()
