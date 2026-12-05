@@ -100,11 +100,14 @@ func TestLocalModelsUseFriendlyNames(t *testing.T) {
 	if err := os.MkdirAll(modelsDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// 内置模型 + 一个用户自行放入的未知模型。
+	// 内置模型 + 一个用户自行放入的未知模型，都带 tokens.txt 才是可用模型。
 	for _, id := range []string{"en_US-lessac-medium", "en_US-amy-medium", "en_US-custom-medium"} {
 		if err := os.WriteFile(filepath.Join(modelsDir, id+".onnx"), []byte("fake"), 0o644); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if err := os.WriteFile(filepath.Join(modelsDir, "tokens.txt"), []byte("a 0\n"), 0o644); err != nil {
+		t.Fatal(err)
 	}
 
 	got := make(map[string]string)
@@ -123,13 +126,120 @@ func TestLocalModelsUseFriendlyNames(t *testing.T) {
 	}
 }
 
-func TestPiperAssetForPlatform(t *testing.T) {
-	url, name, err := piperAssetForPlatform()
+// 没有 tokens.txt 的历史 onnx 无法交给 Sherpa，不应出现在发音列表里。
+func TestLocalModelsHideUnusableOnnx(t *testing.T) {
+	dataDir := t.TempDir()
+	engine := newLocalEngine(dataDir)
+	modelsDir := filepath.Join(dataDir, "tts", "models")
+	if err := os.MkdirAll(modelsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	onnx := filepath.Join(modelsDir, "en_GB-alan-medium.onnx")
+	if err := os.WriteFile(onnx, []byte("fake"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := engine.models(); len(got) != 0 {
+		t.Fatalf("不可用模型不应列出: %+v", got)
+	}
+	if err := os.WriteFile(filepath.Join(modelsDir, "tokens.txt"), []byte("a 0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := engine.models(); len(got) != 1 || got[0].ID != "en_GB-alan-medium" {
+		t.Fatalf("补上 tokens.txt 后应列出模型: %+v", got)
+	}
+}
+
+func TestSherpaAssetForPlatform(t *testing.T) {
+	url, name, err := sherpaAssetForPlatform()
 	if err != nil {
 		t.Skipf("当前平台无自动安装资产: %v", err)
 	}
-	if !strings.HasPrefix(url, piperReleaseBase) || name == "" {
+	if !strings.HasPrefix(url, sherpaReleaseBase+sherpaVersion+"/") || !strings.HasSuffix(name, ".tar.bz2") {
 		t.Fatalf("资产地址异常: %s %s", url, name)
+	}
+}
+
+// sherpa 官方压缩包会带一层版本目录，安装器解压到 sherpa-dist 后
+// 必须仍能找到 bin/sherpa-onnx-offline-tts。
+func TestSherpaBinaryFoundInArchiveLayout(t *testing.T) {
+	dataDir := t.TempDir()
+	engine := newLocalEngine(dataDir)
+	binDir := filepath.Join(dataDir, "tts", "sherpa-dist", "sherpa-onnx-v2.0.3-osx-arm64-shared", "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	name := "sherpa-onnx-offline-tts"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	binary := filepath.Join(binDir, name)
+	if err := os.WriteFile(binary, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := engine.sherpaBinary(); got != binary {
+		t.Fatalf("sherpaBinary = %q, want %q", got, binary)
+	}
+}
+
+// 只有 onnx 与 tokens.txt 同目录的模型才能交给 sherpa 合成。
+func TestFindSherpaModelRequiresTokens(t *testing.T) {
+	dataDir := t.TempDir()
+	engine := newLocalEngine(dataDir)
+	dir := filepath.Join(dataDir, "tts", "sherpa-models", "vits-piper-en_US-lessac-medium")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	onnx := filepath.Join(dir, "en_US-lessac-medium.onnx")
+	if err := os.WriteFile(onnx, []byte("fake"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := engine.findSherpaModel("en_US-lessac-medium"); ok {
+		t.Fatal("缺少 tokens.txt 时不应返回可用模型")
+	}
+	tokens := filepath.Join(dir, "tokens.txt")
+	if err := os.WriteFile(tokens, []byte("a 0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	model, ok := engine.findSherpaModel("en_US-lessac-medium")
+	if !ok || model.model != onnx || model.tokens != tokens {
+		t.Fatalf("findSherpaModel = %+v, ok=%v", model, ok)
+	}
+}
+
+// 选中的本地音色缺失时不能跨音色回退，否则英式男声会被读成美式女声。
+func TestSherpaModelForVoiceDoesNotFallBackToOtherVoice(t *testing.T) {
+	dataDir := t.TempDir()
+	engine := newLocalEngine(dataDir)
+	dir := filepath.Join(dataDir, "tts", "sherpa-models", "vits-piper-en_US-lessac-medium")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"en_US-lessac-medium.onnx", "tokens.txt"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("fake"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 只装了 lessac，请求 alan 时必须失败，让上层走在线音色回退。
+	if got, ok := engine.sherpaModelForVoice("en_GB-alan-medium"); ok {
+		t.Fatalf("请求未安装的 alan 不应回退到其它模型，得到 %+v", got)
+	}
+	// 选中的音色存在时仍正常返回。
+	if _, ok := engine.sherpaModelForVoice("en_US-lessac-medium"); !ok {
+		t.Fatal("已安装的 lessac 应正常返回")
+	}
+}
+
+func TestEdgeVoiceForLocalKeepsLanguageAndGender(t *testing.T) {
+	cases := map[string]string{
+		"en_GB-alan-medium":         "en-GB-RyanNeural",  // 英式男声
+		"en_US-lessac-medium":       "en-US-JennyNeural", // 美式女声
+		"en_US-amy-medium.onnx":     "en-US-JennyNeural", // 带扩展名
+		"some/unknown/custom-voice": DefaultEdgeVoice,    // 未知音色回默认
+	}
+	for voice, want := range cases {
+		if got := edgeVoiceForLocal(voice); got != want {
+			t.Errorf("edgeVoiceForLocal(%q) = %q, want %q", voice, got, want)
+		}
 	}
 }
 

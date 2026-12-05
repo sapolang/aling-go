@@ -629,8 +629,7 @@ export default function PdfListenPlayer() {
               <Download className="h-5 w-5" /> 离线语音包
             </DialogTitle>
             <DialogDescription>
-              下载 Piper
-              引擎与语音模型到本地数据目录。断网或在线语音超时后会自动使用；已安装的模型不会重复下载。
+              下载离线语音引擎与语音模型到本地数据目录。断网或在线语音超时后会自动使用；已安装的模型不会重复下载。
             </DialogDescription>
           </DialogHeader>
 

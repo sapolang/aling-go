@@ -120,7 +120,7 @@ function speakWithBrowser(text: string, lang: string): void {
 }
 
 /**
- * 朗读一段文本：优先走后端 TTS（Edge 在线音色，失败降级本地 Piper），
+ * 朗读一段文本：优先走后端 TTS（Edge 在线音色，失败降级本地 Sherpa/Piper），
  * 后端不可用或超时才回落到浏览器原生语音。每次调用会打断上一句。
  * 已合成过的词/句命中内存缓存，直接播放。
  */
