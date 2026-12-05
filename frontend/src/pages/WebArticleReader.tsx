@@ -31,6 +31,7 @@ import { TTS_VOICE_STORAGE_KEY as VOICE_STORAGE_KEY } from '@/lib/tts'
 import { isSavedWord as isSavedWordShared } from '@/lib/wordMatch'
 import { useWordStore } from '@/stores/wordStore'
 import { useTtsInstallStore } from '@/stores/ttsInstallStore'
+import { useReaderStageStore } from '@/stores/readerStageStore'
 import type { EngineStatus, WebArticle, WebArticleBlock, WebArticleSentence } from '@/types/api'
 import './WebArticleReader.css'
 
@@ -142,7 +143,14 @@ export default function WebArticleReader() {
   )
   const [status, setStatus] = useState<EngineStatus | null>(null)
   const [installOpen, setInstallOpen] = useState(false)
-  const [stage, setStage] = useState<'read' | 'listen'>('read')
+  const [stage, setStageState] = useState<'read' | 'listen'>('read')
+  const setListening = useReaderStageStore((s) => s.setListening)
+  const setStage = (next: 'read' | 'listen') => {
+    setStageState(next)
+    setListening(next === 'listen')
+  }
+  // 卸载时复位，避免从听力页跳走后 mini 条被永久隐藏
+  useEffect(() => () => setListening(false), [setListening])
   const [aiTarget, setAiTarget] = useState<ArticleAIPanelTarget | null>(null)
   const [selectedSentenceKey, setSelectedSentenceKey] = useState('')
   const [listenLoop, setListenLoop] = useState(false)

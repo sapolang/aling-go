@@ -40,6 +40,7 @@ import {
   type PdfSentenceSpan,
 } from '@/lib/pdfReader'
 import { useTtsInstallStore } from '@/stores/ttsInstallStore'
+import { useReaderStageStore } from '@/stores/readerStageStore'
 import type { EngineStatus } from '@/types/api'
 import './PdfListenPlayer.css'
 
@@ -97,7 +98,14 @@ export default function PdfListenPlayer() {
   const [resumeIndex, setResumeIndex] = useState(0)
   const [scale, setScale] = useState(DEFAULT_SCALE)
   const [docVersion, setDocVersion] = useState(0)
-  const [stage, setStage] = useState<'read' | 'listen'>('read')
+  const [stage, setStageState] = useState<'read' | 'listen'>('read')
+  const setListening = useReaderStageStore((s) => s.setListening)
+  const setStage = (next: 'read' | 'listen') => {
+    setStageState(next)
+    setListening(next === 'listen')
+  }
+  // 卸载时复位，避免从听力页跳走后 mini 条被永久隐藏
+  useEffect(() => () => setListening(false), [setListening])
   const [aiTarget, setAiTarget] = useState<ArticleAIPanelTarget | null>(null)
   // 阅读阶段点击的句子（全局句下标），用于高亮和定位
   const [selectedSentence, setSelectedSentence] = useState<number | null>(null)
