@@ -11,30 +11,6 @@ import Scrubber from './Scrubber'
 import useStageControls from './useStageControls'
 import { filterSubtitleText } from './constants'
 
-// 有字幕时靠边展示，无字幕时复用为中央主视觉
-function DeckOrbit({ playing }: { playing: boolean }) {
-  return (
-    <div className="pp-deck-orbit" aria-hidden="true">
-      <span className="pp-orbit-ring" />
-      <span className="pp-orbit-ring" />
-      <span className="pp-orbit-ring" />
-      {playing && (
-        <>
-          <span className="pp-pulse" />
-          <span className="pp-pulse pp-pulse--2" />
-        </>
-      )}
-      <span className="pp-orbit-bars">
-        <span />
-        <span />
-        <span />
-        <span />
-        <span />
-      </span>
-    </div>
-  )
-}
-
 // 音频舞台中央的听音图案由 CenterRings 组件统一提供
 
 interface AudioStageProps {
@@ -113,7 +89,7 @@ export default function AudioStage({
           <div className="pp-deck-notice pp-deck-notice--error">播放失败：{playError}</div>
         )}
         <div className="pp-deck-center">
-          {subtitles.length > 0 && <CenterRings playing={deckPlaying} inline />}
+          <CenterRings playing={deckPlaying} inline />
           <div
             className={`pp-deck-sentence ${
               !activeSub && subtitles.length === 0 ? 'pp-deck-sentence--empty' : ''
@@ -127,9 +103,6 @@ export default function AudioStage({
               )
             ) : subtitles.length === 0 ? (
               <div className="pp-deck-empty">
-                <div className="pp-deck-empty-visual">
-                  <DeckOrbit playing={deckPlaying} />
-                </div>
                 <span className="pp-deck-idle">{deckIdleText}</span>
               </div>
             ) : null}

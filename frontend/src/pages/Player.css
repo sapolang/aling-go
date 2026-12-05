@@ -521,99 +521,6 @@
 
 /* ---------- Audio / focus deck ---------- */
 
-.pp-deck-orbit {
-  position: absolute;
-  right: -70px;
-  top: 50%;
-  width: 340px;
-  height: 340px;
-  transform: translateY(-50%);
-  pointer-events: none;
-}
-
-.pp-orbit-ring {
-  position: absolute;
-  inset: 0;
-  border-radius: 50%;
-  border: 1px solid hsl(var(--primary) / 0.16);
-}
-
-.pp-orbit-ring:nth-child(2) {
-  inset: 54px;
-  border-color: hsl(var(--primary) / 0.1);
-}
-
-.pp-orbit-ring:nth-child(3) {
-  inset: 108px;
-  border-color: hsl(var(--primary) / 0.08);
-}
-
-.pp-deck.is-loading .pp-orbit-ring:first-child {
-  border-top-color: var(--pp-accent);
-  border-right-color: hsl(var(--primary) / 0.55);
-  animation: pp-orbit-loading 1.4s linear infinite;
-}
-
-.pp-pulse {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  width: 180px;
-  height: 180px;
-  margin: -90px 0 0 -90px;
-  border-radius: 50%;
-  border: 1px solid hsl(var(--primary) / 0.28);
-  animation: pp-pulse 4.2s ease-out infinite;
-}
-
-.pp-pulse.pp-pulse--2 {
-  animation-delay: 2.1s;
-}
-
-.pp-orbit-bars {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  width: 72px;
-  height: 56px;
-  transform: translate(-50%, -50%);
-}
-
-.pp-orbit-bars > span {
-  --bar-rest: 0.34;
-  --bar-delay: 0s;
-  width: 3px;
-  height: 100%;
-  border-radius: 999px;
-  background: var(--pp-accent);
-  opacity: 0.24;
-  transform: scaleY(var(--bar-rest));
-}
-
-.pp-orbit-bars > span:nth-child(2),
-.pp-orbit-bars > span:nth-child(4) {
-  --bar-rest: 0.58;
-  --bar-delay: -0.9s;
-}
-
-.pp-orbit-bars > span:nth-child(3) {
-  --bar-rest: 0.82;
-  --bar-delay: -0.45s;
-}
-
-.pp-orbit-bars > span:nth-child(5) {
-  --bar-delay: -1.2s;
-}
-
-.pp-deck.is-playing .pp-orbit-bars > span {
-  animation: pp-audio-bar 1.6s ease-in-out infinite;
-  animation-delay: var(--bar-delay);
-}
-
 /* 音频舞台中央的听音图案：同心圆 + 脉动光圈 */
 .pp-hero-rings {
   position: absolute;
@@ -810,23 +717,6 @@
   gap: 14px;
   font-family: var(--pp-sans);
   text-align: center;
-}
-
-.pp-deck-empty-visual {
-  position: relative;
-  width: 220px;
-  height: 220px;
-  flex-shrink: 0;
-}
-
-.pp-deck-empty-visual .pp-deck-orbit {
-  right: auto;
-  left: 50%;
-  transform: translate(-50%, -50%) scale(0.68);
-}
-
-.pp-deck-empty-visual .pp-orbit-bars {
-  transform: translate(-50%, -50%) scale(1.35);
 }
 
 .pp-deck-idle {
@@ -2366,48 +2256,10 @@
   }
 }
 
-@keyframes pp-pulse {
-  0% {
-    transform: scale(0.72);
-    opacity: 0.5;
-  }
-  70% {
-    opacity: 0;
-  }
-  100% {
-    transform: scale(1.45);
-    opacity: 0;
-  }
-}
-
-@keyframes pp-audio-bar {
-  0%,
-  100% {
-    transform: scaleY(0.28);
-  }
-  50% {
-    transform: scaleY(1);
-  }
-}
-
-@keyframes pp-orbit-loading {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
   .pp-stage,
   .pp-deck,
   .pp-transcript {
-    animation: none;
-  }
-  .pp-pulse {
-    animation: none;
-    opacity: 0.18;
-  }
-  .pp-deck.is-playing .pp-orbit-bars > span,
-  .pp-deck.is-loading .pp-orbit-ring:first-child {
     animation: none;
   }
 }
