@@ -4,35 +4,14 @@ import { usePlayerStore } from '@/stores/playerStore'
 import type { ShortcutActionId } from '@/stores/shortcutStore'
 import { findCueIndexAt } from '@/lib/subtitles'
 import { PlayerHud } from '@/components/PlayerHud'
+import CenterRings from '@/components/CenterRings'
 import Waveform from '@/components/Waveform'
 import TransportControls from './TransportControls'
 import Scrubber from './Scrubber'
 import useStageControls from './useStageControls'
 import { filterSubtitleText } from './constants'
 
-// 有字幕时靠边展示，无字幕时复用为中央主视觉
-function DeckOrbit({ playing }: { playing: boolean }) {
-  return (
-    <div className="pp-deck-orbit" aria-hidden="true">
-      <span className="pp-orbit-ring" />
-      <span className="pp-orbit-ring" />
-      <span className="pp-orbit-ring" />
-      {playing && (
-        <>
-          <span className="pp-pulse" />
-          <span className="pp-pulse pp-pulse--2" />
-        </>
-      )}
-      <span className="pp-orbit-bars">
-        <span />
-        <span />
-        <span />
-        <span />
-        <span />
-      </span>
-    </div>
-  )
-}
+// 音频舞台中央的听音图案由 CenterRings 组件统一提供
 
 interface AudioStageProps {
   isAudio: boolean
@@ -97,7 +76,6 @@ export default function AudioStage({
       onMouseLeave={scheduleHide}
       onClick={onTogglePlay}
     >
-      {subtitles.length > 0 && <DeckOrbit playing={deckPlaying} />}
       <div className="pp-deck-body pp-audio-body">
         <div className="pp-deck-top">
           <span className="pp-eyebrow">{isAudio ? '音频精听' : '专注模式'}</span>
@@ -110,25 +88,25 @@ export default function AudioStage({
         {playError && (
           <div className="pp-deck-notice pp-deck-notice--error">播放失败：{playError}</div>
         )}
-        <div
-          className={`pp-deck-sentence ${
-            !activeSub && subtitles.length === 0 ? 'pp-deck-sentence--empty' : ''
-          }`}
-        >
-          {activeSub ? (
-            renderWords(
-              filterSubtitleText(activeSub.text, displayMode),
-              activeSub.text,
-              `deck-${activeSub.id}`,
-            )
-          ) : subtitles.length === 0 ? (
-            <div className="pp-deck-empty">
-              <div className="pp-deck-empty-visual">
-                <DeckOrbit playing={deckPlaying} />
+        <div className="pp-deck-center">
+          <CenterRings playing={deckPlaying} inline />
+          <div
+            className={`pp-deck-sentence ${
+              !activeSub && subtitles.length === 0 ? 'pp-deck-sentence--empty' : ''
+            }`}
+          >
+            {activeSub ? (
+              renderWords(
+                filterSubtitleText(activeSub.text, displayMode),
+                activeSub.text,
+                `deck-${activeSub.id}`,
+              )
+            ) : subtitles.length === 0 ? (
+              <div className="pp-deck-empty">
+                <span className="pp-deck-idle">{deckIdleText}</span>
               </div>
-              <span className="pp-deck-idle">{deckIdleText}</span>
-            </div>
-          ) : null}
+            ) : null}
+          </div>
         </div>
       </div>
       {deckLoading && !converting && !playError && (
