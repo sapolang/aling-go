@@ -96,7 +96,13 @@ func (e *localEngine) models() []Voice {
 			return nil
 		}
 		seen[id] = true
-		models = append(models, Voice{ID: id, Name: id, Engine: EngineLocal})
+		// 内置模型用目录里的中文名展示，避免下拉里出现 en_US-lessac-medium 这类 ID。
+		// 用户自行放入的其它模型不在目录中，回退到文件名。
+		name := id
+		if spec, ok := findVoiceSpec(id); ok {
+			name = spec.Name
+		}
+		models = append(models, Voice{ID: id, Name: name, Engine: EngineLocal})
 		return nil
 	})
 	sort.Slice(models, func(i, j int) bool { return models[i].ID < models[j].ID })

@@ -32,7 +32,7 @@ export default function AISentencePanel({ aiExplain, onDismissExplain }: AISente
       {/* 全屏黑色遮罩 + 居中详解画布（直接调接口，跳过中间面板） */}
       {(aiExplain?.loading || aiExplain?.data || aiExplain?.error) && (
         <Dialog open onOpenChange={(open) => !open && onDismissExplain()}>
-          <DialogContent className="ai-explain-mask">
+          <DialogContent className="ai-explain-mask" overlayClassName="ai-explain-overlay">
             <AIExplainCanvas explain={aiExplain} onClose={onDismissExplain} />
           </DialogContent>
         </Dialog>

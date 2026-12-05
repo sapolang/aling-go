@@ -93,6 +93,36 @@ func TestSafeArchiveTargetRejectsTraversal(t *testing.T) {
 	}
 }
 
+func TestLocalModelsUseFriendlyNames(t *testing.T) {
+	dataDir := t.TempDir()
+	engine := newLocalEngine(dataDir)
+	modelsDir := filepath.Join(dataDir, "tts", "models")
+	if err := os.MkdirAll(modelsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// 内置模型 + 一个用户自行放入的未知模型。
+	for _, id := range []string{"en_US-lessac-medium", "en_US-amy-medium", "en_US-custom-medium"} {
+		if err := os.WriteFile(filepath.Join(modelsDir, id+".onnx"), []byte("fake"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	got := make(map[string]string)
+	for _, model := range engine.models() {
+		got[model.ID] = model.Name
+	}
+	want := map[string]string{
+		"en_US-lessac-medium": "Lessac · 美式女声（推荐）",
+		"en_US-amy-medium":    "Amy · 美式女声",
+		"en_US-custom-medium": "en_US-custom-medium",
+	}
+	for id, wantName := range want {
+		if got[id] != wantName {
+			t.Errorf("模型 %s 名字 = %q, want %q", id, got[id], wantName)
+		}
+	}
+}
+
 func TestPiperAssetForPlatform(t *testing.T) {
 	url, name, err := piperAssetForPlatform()
 	if err != nil {
