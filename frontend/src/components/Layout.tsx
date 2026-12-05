@@ -6,6 +6,7 @@ import { confirmDialog, showToast } from '@/components/feedback'
 import { basename } from '@/utils/path'
 import { looksLikeMediaLink, openResolvedMedia, extractFirstURL } from '@/utils/mediaLink'
 import { cancelActiveTranscription } from '@/pages/player/mediaOps'
+import { MiniSubtitle } from '@/components/MiniSubtitle'
 import { usePlayerStore } from '@/stores/playerStore'
 import { findActionForEvent, useShortcutStore } from '@/stores/shortcutStore'
 import { useWordStore } from '@/stores/wordStore'
@@ -310,7 +311,15 @@ export function Layout({
             <Button variant="ghost" size="sm" onClick={() => setPlaying(!playing)}>
               {playing ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
             </Button>
-            <span className="text-sm truncate flex-1">{mediaTitle || basename(filePath)}</span>
+            <div className="flex min-w-0 flex-1 items-baseline gap-2">
+              <span
+                className="max-w-[30%] shrink-0 truncate text-sm"
+                title={mediaTitle || basename(filePath)}
+              >
+                {mediaTitle || basename(filePath)}
+              </span>
+              <MiniSubtitle />
+            </div>
             {transcribing && (
               <span className="text-xs text-muted-foreground flex items-center gap-1">
                 <Loader2 className="h-3 w-3 animate-spin" />
