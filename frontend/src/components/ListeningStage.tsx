@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react'
 import CenterRings from './CenterRings'
+import TranscriptRow from './TranscriptRow'
 import '../pages/Player.css'
 
 const RATES = [0.8, 1, 1.2, 1.5]
@@ -320,25 +321,21 @@ export default function ListeningStage({
                     </p>
                   ) : (
                     sentences.map((text, i) => (
-                      <button
-                        type="button"
+                      <TranscriptRow
                         key={i}
-                        data-sentence-index={i}
-                        className="mb-1 flex w-full gap-2 rounded-md px-3 py-2 text-left text-sm leading-relaxed transition-colors"
-                        style={{
-                          background: i === index ? 'var(--pp-accent-soft)' : 'transparent',
-                          color: i === index ? 'var(--pp-accent)' : 'var(--pp-muted)',
-                        }}
+                        label={String(i + 1)}
+                        isActive={i === index}
+                        isPast={i < index}
+                        dataSentenceIndex={i}
                         onClick={() => onSelect(i)}
+                        onKeyDown={(e) => {
+                          if (e.key !== 'Enter' && e.key !== ' ') return
+                          e.preventDefault()
+                          onSelect(i)
+                        }}
                       >
-                        <span
-                          className="w-6 shrink-0 pt-0.5 text-right text-[10px] tabular-nums"
-                          style={{ color: 'var(--pp-dim)' }}
-                        >
-                          {i + 1}
-                        </span>
-                        <span style={{ fontFamily: 'var(--pp-serif)' }}>{text}</span>
-                      </button>
+                        {text}
+                      </TranscriptRow>
                     ))
                   )}
                 </div>
