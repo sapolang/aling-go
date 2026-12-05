@@ -343,7 +343,7 @@ func (s *PlatformService) TranscribePodcast(episodeID int64, force bool) Podcast
 		if raw, err := os.ReadFile(cachePath); err == nil {
 			var cached []SubtitleItem
 			if json.Unmarshal(raw, &cached) == nil && len(cached) > 0 {
-				return PodcastTranscribeResult{OK: true, Subtitles: cached, Cached: true}
+				return PodcastTranscribeResult{OK: true, Subtitles: normalizeSubtitleItems(cached, ""), Cached: true}
 			}
 		}
 	}
@@ -434,7 +434,7 @@ func (s *PlatformService) TranscribeBySource(sourceKind, videoID string, force b
 			var cached []SubtitleCue
 			if json.Unmarshal(raw, &cached) == nil && len(cached) > 0 {
 				r := result()
-				r.OK, r.Cues = true, cached
+				r.OK, r.Cues = true, normalizeSubtitleCues(cached, "")
 				return r
 			}
 		}
@@ -575,7 +575,7 @@ func (s *PlatformService) subtitlesByPlatform(kind platformKind, id string) Plat
 	if raw, err := os.ReadFile(cachePath); err == nil {
 		var cached []SubtitleCue
 		if err := json.Unmarshal(raw, &cached); err == nil {
-			cues = cached
+			cues = normalizeSubtitleCues(cached, "")
 		}
 	}
 

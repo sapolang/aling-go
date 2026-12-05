@@ -509,7 +509,8 @@ func (s *WhisperService) runWhisper(ctx context.Context, wavPath string, opts wh
 	// 上一次失败的残留会让下面的读取误判为成功
 	_ = os.Remove(outFile + ".json")
 
-	args := []string{"-f", wavPath, "-m", modelPath, "-oj", "-of", outFile, "-pp", "-l", s.currentWhisperLang()}
+	requestedLang := s.currentWhisperLang()
+	args := []string{"-f", wavPath, "-m", modelPath, "-oj", "-of", outFile, "-pp", "-l", requestedLang}
 	args = append(args, extraArgs...)
 	cmd := proc.CommandContext(ctx, sidecar, args...)
 	s.app.Logger.Debug("Transcribe cmd", "cmd", cmd.String())
@@ -530,6 +531,7 @@ func (s *WhisperService) runWhisper(ctx context.Context, wavPath string, opts wh
 		stderrMu    sync.Mutex
 		stderrLines []string
 		readDone    sync.WaitGroup
+		langTracker whisperLanguageTracker
 	)
 	readDone.Add(2)
 
@@ -543,6 +545,9 @@ func (s *WhisperService) runWhisper(ctx context.Context, wavPath string, opts wh
 			stderrMu.Lock()
 			stderrLines = append(stderrLines, line)
 			stderrMu.Unlock()
+			if lang, ok := parseWhisperDetectedLanguage(line); ok {
+				langTracker.set(lang)
+			}
 			if strings.Contains(line, "%") {
 				parts := strings.Fields(line)
 				for _, p := range parts {
@@ -578,6 +583,7 @@ func (s *WhisperService) runWhisper(ctx context.Context, wavPath string, opts wh
 			line := scanner.Text()
 			if item, ok := parseWhisperSegmentLine(line); ok {
 				count++
+				item.Text = normalizeByLanguage(item.Text, langTracker.language(requestedLang))
 				absolute := shiftWhisperItems([]SubtitleItem{item}, opts.Offset)[0]
 				s.app.Logger.Debug("whisper segment streamed", "n", count, "start", absolute.StartTime)
 				// 分段流水线里先查重再推送：重叠区的同一句只显示一次。
@@ -615,27 +621,9 @@ func (s *WhisperService) runWhisper(ctx context.Context, wavPath string, opts wh
 		return nil, fmt.Errorf("whisper 退出异常（%v），sidecar: %s", waitErr, sidecar)
 	}
 
-	var whisperOutput struct {
-		Transcription []struct {
-			Offsets struct {
-				From int `json:"from"`
-				To   int `json:"to"`
-			} `json:"offsets"`
-			Text string `json:"text"`
-		} `json:"transcription"`
-	}
-	if err := json.Unmarshal(data, &whisperOutput); err != nil {
+	result, err := parseWhisperJSON(data, opts.Offset, langTracker.language(requestedLang))
+	if err != nil {
 		return nil, fmt.Errorf("解析 whisper 输出失败: %w", err)
-	}
-
-	result := make([]SubtitleItem, 0, len(whisperOutput.Transcription))
-	for i, ss := range whisperOutput.Transcription {
-		result = append(result, SubtitleItem{
-			ID:        i + 1,
-			StartTime: float64(ss.Offsets.From)/1000 + opts.Offset,
-			EndTime:   float64(ss.Offsets.To)/1000 + opts.Offset,
-			Text:      strings.TrimSpace(ss.Text),
-		})
 	}
 	_ = os.Remove(outFile + ".json")
 	if err := ctx.Err(); err != nil {
@@ -643,6 +631,92 @@ func (s *WhisperService) runWhisper(ctx context.Context, wavPath string, opts wh
 	}
 
 	return result, nil
+}
+
+type whisperJSONOutput struct {
+	Result struct {
+		Language string `json:"language"`
+	} `json:"result"`
+	Transcription []struct {
+		Offsets struct {
+			From int `json:"from"`
+			To   int `json:"to"`
+		} `json:"offsets"`
+		Text string `json:"text"`
+	} `json:"transcription"`
+}
+
+// parseWhisperJSON 把 whisper-cli 的最终 JSON 转成字幕条目。
+// 语言优先取 result.language；缺失时用调用方提供的 fallback 语言。
+func parseWhisperJSON(data []byte, offset float64, fallbackLang string) ([]SubtitleItem, error) {
+	var out whisperJSONOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, err
+	}
+	lang := out.Result.Language
+	if lang == "" {
+		lang = fallbackLang
+	}
+	result := make([]SubtitleItem, 0, len(out.Transcription))
+	for i, ss := range out.Transcription {
+		result = append(result, SubtitleItem{
+			ID:        i + 1,
+			StartTime: float64(ss.Offsets.From)/1000 + offset,
+			EndTime:   float64(ss.Offsets.To)/1000 + offset,
+			Text:      strings.TrimSpace(ss.Text),
+		})
+	}
+	return normalizeSubtitleItems(result, lang), nil
+}
+
+// whisperLanguageTracker 保存本次 whisper 运行自动检测到的语言。
+// stderr 的检测行先于解码输出，stdout 和最终 JSON 都通过它决定是否繁转简。
+type whisperLanguageTracker struct {
+	mu       sync.RWMutex
+	detected string
+}
+
+func (t *whisperLanguageTracker) set(lang string) {
+	lang = strings.ToLower(strings.TrimSpace(lang))
+	if lang == "" {
+		return
+	}
+	t.mu.Lock()
+	t.detected = lang
+	t.mu.Unlock()
+}
+
+// language 在用户显式指定语言时优先返回它；auto 时返回检测结果，未检测到则原样返回。
+func (t *whisperLanguageTracker) language(requested string) string {
+	requested = strings.ToLower(strings.TrimSpace(requested))
+	if requested != "" && requested != "auto" {
+		return requested
+	}
+	t.mu.RLock()
+	detected := t.detected
+	t.mu.RUnlock()
+	if detected != "" {
+		return detected
+	}
+	return requested
+}
+
+// parseWhisperDetectedLanguage 从 whisper 的 stderr 行中提取自动检测语言。
+func parseWhisperDetectedLanguage(line string) (string, bool) {
+	const marker = "auto-detected language:"
+	idx := strings.Index(strings.ToLower(line), marker)
+	if idx < 0 {
+		return "", false
+	}
+	rest := strings.TrimSpace(line[idx+len(marker):])
+	if rest == "" {
+		return "", false
+	}
+	fields := strings.Fields(rest)
+	if len(fields) == 0 {
+		return "", false
+	}
+	return strings.ToLower(fields[0]), true
 }
 
 // whisperSegmentsEvent 是 whisper:segments 事件载荷：增量推送时只包含一条，

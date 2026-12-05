@@ -327,3 +327,101 @@ func TestFinishTaskUnregistersOnlyMatchingTask(t *testing.T) {
 		t.Fatal("当前任务收尾后应注销")
 	}
 }
+
+func TestParseWhisperJSONConvertsChinese(t *testing.T) {
+	data := []byte(`{
+		"result": {"language": "zh"},
+		"transcription": [
+			{"offsets": {"from": 1000, "to": 2500}, "text": " 繁體中文 "}
+		]
+	}`)
+	items, err := parseWhisperJSON(data, 5, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("items = %d, want 1", len(items))
+	}
+	if items[0].Text != "繁体中文" || items[0].StartTime != 6 || items[0].EndTime != 7.5 {
+		t.Fatalf("item = %+v", items[0])
+	}
+}
+
+func TestParseWhisperJSONKeepsJapanese(t *testing.T) {
+	data := []byte(`{
+		"result": {"language": "ja"},
+		"transcription": [
+			{"offsets": {"from": 0, "to": 1000}, "text": "日本語の字幕です"}
+		]
+	}`)
+	items, err := parseWhisperJSON(data, 0, "auto")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if items[0].Text != "日本語の字幕です" {
+		t.Fatalf("text = %q", items[0].Text)
+	}
+}
+
+func TestParseWhisperJSONUsesFallbackLanguage(t *testing.T) {
+	data := []byte(`{"transcription": [
+		{"offsets": {"from": 0, "to": 1000}, "text": "繁體中文"}
+	]}`)
+	items, err := parseWhisperJSON(data, 0, "zh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if items[0].Text != "繁体中文" {
+		t.Fatalf("text = %q", items[0].Text)
+	}
+}
+
+func TestParseWhisperDetectedLanguage(t *testing.T) {
+	tests := []struct {
+		name   string
+		line   string
+		want   string
+		wantOK bool
+	}{
+		{
+			name:   "自动检测中文",
+			line:   "whisper_full_with_state: auto-detected language: zh (p = 0.987654)",
+			want:   "zh",
+			wantOK: true,
+		},
+		{
+			name:   "自动检测日文",
+			line:   "whisper_full_with_state: auto-detected language: ja (p = 0.500000)",
+			want:   "ja",
+			wantOK: true,
+		},
+		{
+			name:   "普通日志",
+			line:   "whisper_full_with_state: processing audio",
+			wantOK: false,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, ok := parseWhisperDetectedLanguage(tt.line)
+			if got != tt.want || ok != tt.wantOK {
+				t.Fatalf("parseWhisperDetectedLanguage(%q) = %q, %v; want %q, %v", tt.line, got, ok, tt.want, tt.wantOK)
+			}
+		})
+	}
+}
+
+func TestWhisperLanguageTracker(t *testing.T) {
+	var tr whisperLanguageTracker
+
+	if got := tr.language("auto"); got != "auto" {
+		t.Fatalf("未检测时 = %q, want auto", got)
+	}
+	tr.set("ja")
+	if got := tr.language("auto"); got != "ja" {
+		t.Fatalf("自动检测后 = %q, want ja", got)
+	}
+	if got := tr.language("zh"); got != "zh" {
+		t.Fatalf("显式语言应优先 = %q, want zh", got)
+	}
+}
