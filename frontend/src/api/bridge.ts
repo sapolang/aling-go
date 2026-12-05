@@ -157,6 +157,7 @@ import {
   TestAIConnection,
   TranslateStream,
   Explain,
+  ChatStream,
 } from '../../bindings/aling-go/internal/system/aiservice'
 
 import {
@@ -360,10 +361,15 @@ export function initBridge(): void {
     aiTranslateStream: (text: string, context: string, reqId: string) =>
       TranslateStream(text, context, reqId),
     aiExplain: (text: string, context: string) => Explain(text, context),
+    aiChatStream: (req: any, reqId: string) => ChatStream(req, reqId),
     aiOnChunk: (cb: (data: { reqId: string; delta: string }) => void) =>
       Events.On('ai:translate:chunk', (e: any) => cb(e.data)),
     aiOnDone: (cb: (data: { reqId: string; text?: string; error?: string }) => void) =>
       Events.On('ai:translate:done', (e: any) => cb(e.data)),
+    aiOnChatChunk: (cb: (data: { reqId: string; delta: string }) => void) =>
+      Events.On('ai:chat:chunk', (e: any) => cb(e.data)),
+    aiOnChatDone: (cb: (data: { reqId: string; text?: string; error?: string }) => void) =>
+      Events.On('ai:chat:done', (e: any) => cb(e.data)),
 
     backupNow: () => BackupNow(),
     getBackupStatus: () => GetBackupStatus(),

@@ -61,6 +61,8 @@ import type {
   WebArticleSaveResult,
 } from '../../bindings/aling-go/internal/content/models'
 import type {
+  AIChatMessage,
+  AIChatRequest,
   AIConfig,
   AIConfigView,
   AIExplainResult,
@@ -138,6 +140,8 @@ export type {
   WebArticleRun,
   WebArticleSentence,
   WebArticleSaveResult,
+  AIChatMessage,
+  AIChatRequest,
   AIConfig,
   AIConfigView,
   AIExplainResult,
@@ -371,8 +375,11 @@ export interface ElectronAPI {
   aiTest: () => Promise<AITestResult>
   aiTranslateStream: (text: string, context: string, reqId: string) => Promise<AIStreamResult>
   aiExplain: (text: string, context: string) => Promise<AIExplainResult>
+  aiChatStream: (req: AIChatRequest, reqId: string) => Promise<AIStreamResult>
   aiOnChunk: (cb: (data: { reqId: string; delta: string }) => void) => () => void
   aiOnDone: (cb: (data: { reqId: string; text?: string; error?: string }) => void) => () => void
+  aiOnChatChunk: (cb: (data: { reqId: string; delta: string }) => void) => () => void
+  aiOnChatDone: (cb: (data: { reqId: string; text?: string; error?: string }) => void) => () => void
 
   // Backup
   backupNow: () => Promise<BackupResult>

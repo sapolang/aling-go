@@ -12,6 +12,7 @@ import { Captions, Loader2, Play, Star, Subtitles } from 'lucide-react'
 import type { SubtitleItem } from '@/types/api'
 import { findCueIndexAt, formatClockTime } from '@/lib/subtitles'
 import { useShortcutHints } from '@/stores/shortcutStore'
+import TranscriptRow from './TranscriptRow'
 
 export type SubtitleCue = SubtitleItem & { displayText: string }
 
@@ -92,35 +93,28 @@ const CueRow = memo(function CueRow({
   const favoriteHint = useShortcutHints()('favoriteSentence')
 
   return (
-    <div className="pp-cue-shell">
-      <div
-        onMouseEnter={() => onDragHover(index)}
-        className={`pp-cue ${inRange ? 'is-range' : ''} ${isActive ? 'is-active' : ''} ${isPast ? 'is-past' : ''}`}
-        style={{ fontSize: `${1.125 * fontScale}rem` }}
-        onClick={() => onSeek(cue.startTime + offset)}
-        role="button"
-        tabIndex={0}
-        aria-current={isActive ? 'true' : undefined}
-        onKeyDown={(e) => {
-          if (e.key !== 'Enter' && e.key !== ' ') return
-          e.preventDefault()
-          e.stopPropagation()
-          onSeek(cue.startTime + offset)
-        }}
-      >
-        <span
-          className="pp-cue-time"
-          title="按住上下拖动，可选多句循环"
-          onMouseDown={(e) => {
-            e.stopPropagation()
-            e.preventDefault()
-            onDragStart(index)
-          }}
-        >
-          {formatClockTime(cue.startTime)}
-        </span>
-        {renderText(cue)}
-        {isActive && (
+    <TranscriptRow
+      label={formatClockTime(cue.startTime)}
+      labelTitle="按住上下拖动，可选多句循环"
+      onLabelMouseDown={(e) => {
+        e.stopPropagation()
+        e.preventDefault()
+        onDragStart(index)
+      }}
+      isActive={isActive}
+      isPast={isPast}
+      isRange={inRange}
+      fontScale={fontScale}
+      onClick={() => onSeek(cue.startTime + offset)}
+      onMouseEnter={() => onDragHover(index)}
+      onKeyDown={(e) => {
+        if (e.key !== 'Enter' && e.key !== ' ') return
+        e.preventDefault()
+        e.stopPropagation()
+        onSeek(cue.startTime + offset)
+      }}
+      actions={
+        isActive ? (
           <span className="pp-cue-actions">
             <button
               className="pp-cue-action"
@@ -143,9 +137,11 @@ const CueRow = memo(function CueRow({
               <Star className="h-3 w-3" />
             </button>
           </span>
-        )}
-      </div>
-    </div>
+        ) : undefined
+      }
+    >
+      {renderText(cue)}
+    </TranscriptRow>
   )
 })
 
