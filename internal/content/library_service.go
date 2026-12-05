@@ -463,5 +463,5 @@ func (s *LibraryService) GetCachedSubtitles(filePath string) []SubtitleItem {
 	if err := json.Unmarshal(data, &subs); err != nil {
 		return nil
 	}
-	return subs
+	return normalizeSubtitleItems(subs, "")
 }

@@ -112,6 +112,34 @@ func TestWhisperWindowCacheClear(t *testing.T) {
 	}
 }
 
+func TestWhisperWindowCacheLoadConvertsLegacyChinese(t *testing.T) {
+	dir := t.TempDir()
+	sig := whisperCacheSignature{MediaID: "/video/cn.mp4", Model: "m", Lang: "zh", Window: 25, Overlap: 3}
+	cache := newWhisperWindowCache(dir, sig)
+	win := audioWindow{StartTime: 0, Duration: 25}
+	if err := cache.save(win, []SubtitleItem{{ID: 1, Text: "繁體中文"}}); err != nil {
+		t.Fatal(err)
+	}
+	items, ok := cache.load(win)
+	if !ok || items[0].Text != "繁体中文" {
+		t.Fatalf("load = %+v, %v", items, ok)
+	}
+}
+
+func TestWhisperWindowCacheLoadKeepsJapanese(t *testing.T) {
+	dir := t.TempDir()
+	sig := whisperCacheSignature{MediaID: "/video/ja.mp4", Model: "m", Lang: "ja", Window: 25, Overlap: 3}
+	cache := newWhisperWindowCache(dir, sig)
+	win := audioWindow{StartTime: 0, Duration: 25}
+	if err := cache.save(win, []SubtitleItem{{ID: 1, Text: "日本語の字幕です"}}); err != nil {
+		t.Fatal(err)
+	}
+	items, ok := cache.load(win)
+	if !ok || items[0].Text != "日本語の字幕です" {
+		t.Fatalf("load = %+v, %v", items, ok)
+	}
+}
+
 func TestOrderWindowsByPosition(t *testing.T) {
 	windows := []audioWindow{
 		{StartTime: 0, Duration: 25},

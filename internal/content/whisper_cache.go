@@ -88,7 +88,7 @@ func (c *whisperWindowCache) load(win audioWindow) ([]SubtitleItem, bool) {
 	if !validWindowFile(f, c.sig, win) {
 		return nil, false
 	}
-	return f.Items, true
+	return normalizeSubtitleItems(f.Items, f.Lang), true
 }
 
 // save 写入窗口缓存。先写临时文件再重命名，避免中途退出留下半截 JSON。
