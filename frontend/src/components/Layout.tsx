@@ -7,6 +7,7 @@ import { basename } from '@/utils/path'
 import { looksLikeMediaLink, openResolvedMedia, extractFirstURL } from '@/utils/mediaLink'
 import { cancelActiveTranscription } from '@/pages/player/mediaOps'
 import { usePlayerStore } from '@/stores/playerStore'
+import { findActionForEvent, useShortcutStore } from '@/stores/shortcutStore'
 import { useWordStore } from '@/stores/wordStore'
 import { useUpdateStore } from '@/stores/updateStore'
 import { useTtsInstallStore } from '@/stores/ttsInstallStore'
@@ -29,6 +30,11 @@ import {
   Rss,
   History,
 } from 'lucide-react'
+
+// 这些页面自身用空格做交互（打字输入 / 翻卡 / 切换片段），mini 条不接管空格
+const SPACE_RESERVED_PREFIXES = ['/favorites', '/card', '/dict/', '/articles/']
+const isSpaceReservedRoute = (pathname: string): boolean =>
+  SPACE_RESERVED_PREFIXES.some((prefix) => pathname.startsWith(prefix))
 
 const navItems = [
   { path: '/', label: '文件库', icon: Home },
@@ -178,6 +184,44 @@ export function Layout({
     closeFile()
   }
 
+  // mini 条显示时响应「播放 / 暂停」快捷键（默认空格），与播放页共用同一套绑定。
+  // 只在 bubble 阶段处理：快捷键录制页在 capture 阶段 stopPropagation，天然隔离。
+  const miniBarVisible =
+    !!filePath &&
+    !isPlayerRoute &&
+    !(
+      readerListening &&
+      (location.pathname === '/pdf-listen' || location.pathname === '/web-article')
+    )
+  useEffect(() => {
+    if (!miniBarVisible || isSpaceReservedRoute(location.pathname)) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.isComposing) return
+      const target = e.target as HTMLElement | null
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return
+      }
+      if (findActionForEvent(useShortcutStore.getState().bindings, e) !== 'playPause') return
+      if (e.repeat) {
+        e.preventDefault()
+        return
+      }
+      // 焦点在按钮/链接上时，空格交给原生 click，避免重复触发（如点着 mini 条的播放按钮）
+      if (target?.tagName === 'BUTTON' || target?.tagName === 'A') return
+      e.preventDefault()
+      const st = usePlayerStore.getState()
+      st.setPlaying(!st.playing)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [miniBarVisible, location.pathname])
+
   return (
     <div className="flex h-screen overflow-hidden">
       <aside
@@ -261,42 +305,37 @@ export function Layout({
 
         {/* Mini 播放条 — 有文件时在非播放页显示；阅读器（PDF/网页）进入听力阶段后
             页面自身已是播放器，隐藏 mini 条，阅读阶段仍保留可直接控制上次播放的媒体 */}
-        {filePath &&
-          !isPlayerRoute &&
-          !(
-            readerListening &&
-            (location.pathname === '/pdf-listen' || location.pathname === '/web-article')
-          ) && (
-            <div className="border-t bg-card px-4 py-2 flex items-center gap-3 shrink-0">
-              <Button variant="ghost" size="sm" onClick={() => setPlaying(!playing)}>
-                {playing ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
-              </Button>
-              <span className="text-sm truncate flex-1">{mediaTitle || basename(filePath)}</span>
-              {transcribing && (
-                <span className="text-xs text-muted-foreground flex items-center gap-1">
-                  <Loader2 className="h-3 w-3 animate-spin" />
-                  {progress >= 0 ? `转录中 ${progress}%` : '转录中'}
-                </span>
-              )}
-              <Button
-                variant="ghost"
-                size="sm"
-                className="text-xs"
-                onClick={() => navigate('/player', { state: { from: location.pathname } })}
-              >
-                打开播放器
-              </Button>
-              <Button
-                variant="ghost"
-                size="icon"
-                className="h-6 w-6"
-                onClick={handleCloseFile}
-                title="关闭文件"
-              >
-                <X className="h-3 w-3" />
-              </Button>
-            </div>
-          )}
+        {miniBarVisible && (
+          <div className="border-t bg-card px-4 py-2 flex items-center gap-3 shrink-0">
+            <Button variant="ghost" size="sm" onClick={() => setPlaying(!playing)}>
+              {playing ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
+            </Button>
+            <span className="text-sm truncate flex-1">{mediaTitle || basename(filePath)}</span>
+            {transcribing && (
+              <span className="text-xs text-muted-foreground flex items-center gap-1">
+                <Loader2 className="h-3 w-3 animate-spin" />
+                {progress >= 0 ? `转录中 ${progress}%` : '转录中'}
+              </span>
+            )}
+            <Button
+              variant="ghost"
+              size="sm"
+              className="text-xs"
+              onClick={() => navigate('/player', { state: { from: location.pathname } })}
+            >
+              打开播放器
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon"
+              className="h-6 w-6"
+              onClick={handleCloseFile}
+              title="关闭文件"
+            >
+              <X className="h-3 w-3" />
+            </Button>
+          </div>
+        )}
       </div>
     </div>
   )
