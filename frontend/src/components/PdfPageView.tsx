@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist'
+import { Util } from 'pdfjs-dist'
+import type { PDFDocumentProxy, PDFPageProxy, PageViewport } from 'pdfjs-dist'
 import type { PdfSentencePart, PdfSentenceSpan, PdfTextItem, PdfTextRect } from '@/lib/pdfReader'
 
 interface PdfPageViewProps {
@@ -55,6 +56,74 @@ function mergeRects(rects: PdfTextRect[], scale: number): ScreenRect[] {
     }
   }
   return merged
+}
+
+/** 含中文的字符范围：CJK 统一表意文字 + 全角标点。 */
+const CJK_RE = /[\u3000-\u303f\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\uffef]/
+
+interface TextItemWithRect {
+  str: string
+  transform: number[]
+  width: number
+}
+
+/**
+ * pdf.js 在 WKWebView 下把部分以系统字体名引用的中文画成了 ASCII 乱码（如
+ * "!\"#$%&..."，但 getTextContent 取到的文本是正确的）。这里对这类文字块
+ * 先用背景色覆盖乱码，再用系统字体重绘正确文本。
+ *
+ * 用像素密度判定乱码：正常中文笔画密集（实测 >0.25），乱码 ASCII 稀疏
+ * （实测 <0.11），取 0.15 作为分界。只处理含 CJK 的文本项，避免影响英文和数字。
+ */
+function redrawCjkText(
+  context: CanvasRenderingContext2D,
+  textItems: TextItemWithRect[],
+  viewport: PageViewport,
+  dpr: number,
+): void {
+  if (textItems.length === 0) return
+
+  // transform / fontSize / item.width 都是 CSS 像素；getImageData 用的是物理像素，需单独换算。
+  const canvas = context.canvas
+  context.save()
+  context.setTransform(dpr, 0, 0, dpr, 0, 0)
+  context.textBaseline = 'alphabetic'
+
+  for (const item of textItems) {
+    const transform = Util.transform(viewport.transform, item.transform)
+    const fontSize = Math.hypot(transform[2], transform[3])
+    const x = transform[4]
+    const baselineY = transform[5]
+    const width = Math.max(item.width * viewport.scale, fontSize * item.str.length * 0.6)
+    const boxX = Math.max(0, Math.floor(x - 2))
+    const boxY = Math.max(0, Math.floor(baselineY - fontSize * 1.05))
+    const boxW = Math.min(viewport.width - boxX, Math.ceil(width + 6))
+    const boxH = Math.min(viewport.height - boxY, Math.ceil(fontSize * 1.35))
+    if (boxW <= 0 || boxH <= 0) continue
+
+    const px = Math.round(boxX * dpr)
+    const py = Math.round(boxY * dpr)
+    const pw = Math.min(canvas.width - px, Math.round(boxW * dpr))
+    const ph = Math.min(canvas.height - py, Math.round(boxH * dpr))
+    if (pw <= 0 || ph <= 0) continue
+
+    const image = context.getImageData(px, py, pw, ph)
+    let dark = 0
+    for (let i = 0; i < image.data.length; i += 4) {
+      if (image.data[i] < 150 && image.data[i + 1] < 150 && image.data[i + 2] < 150) dark++
+    }
+    if (dark / (pw * ph) >= 0.15) continue
+
+    // 背景色取该块左上角，避免把带底色的文字块盖成白块。
+    const bg = context.getImageData(px, py, 1, 1).data
+    context.fillStyle = `rgb(${bg[0]}, ${bg[1]}, ${bg[2]})`
+    context.fillRect(boxX, boxY, boxW, boxH)
+    context.fillStyle = '#000000'
+    context.font = `${fontSize}px -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif`
+    context.fillText(item.str, x, baselineY)
+  }
+
+  context.restore()
 }
 
 export function PdfPageView({
@@ -127,7 +196,25 @@ export function PdfPageView({
       transform: dpr === 1 ? undefined : [dpr, 0, 0, dpr, 0, 0],
     })
     void task.promise
-      .then(() => {
+      .then(async () => {
+        if (cancelled) return
+        try {
+          const content = await page.getTextContent()
+          const cjkItems: TextItemWithRect[] = []
+          for (const item of content.items) {
+            if (
+              'str' in item &&
+              typeof item.str === 'string' &&
+              CJK_RE.test(item.str) &&
+              Array.isArray(item.transform)
+            ) {
+              cjkItems.push({ str: item.str, transform: item.transform, width: item.width ?? 0 })
+            }
+          }
+          redrawCjkText(context, cjkItems, viewport, dpr)
+        } catch (err) {
+          console.error('PDF 中文重绘失败', err)
+        }
         if (!cancelled) setRendered(true)
       })
       .catch((err: unknown) => {
