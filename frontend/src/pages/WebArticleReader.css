@@ -98,16 +98,6 @@
   color: hsl(var(--foreground) / 0.9);
   font-size: 22px;
   line-height: 1.75;
-  cursor: pointer;
-  transition: background-color 0.15s ease;
-}
-
-.wa-block:hover {
-  background: hsl(var(--accent) / 0.22);
-}
-
-.wa-block.is-active {
-  background: var(--wa-accent-soft);
 }
 
 .wa-block-h1,
@@ -196,20 +186,6 @@
 
 .wa-sentence em {
   font-style: italic;
-}
-
-.wa-sentence {
-  border-radius: 3px;
-  transition: background-color 0.12s ease;
-}
-
-.wa-sentence:hover {
-  background: hsl(var(--accent) / 0.4);
-}
-
-.wa-sentence.is-current {
-  background: hsl(var(--primary) / 0.25);
-  color: hsl(var(--foreground));
 }
 
 .pdf-word.is-saved {
