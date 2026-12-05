@@ -165,29 +165,63 @@
 
 .pdf-page-highlight {
   position: absolute;
-  padding: 0;
-  border: 0;
   border-radius: 2px;
   background: transparent;
-  pointer-events: auto;
-  cursor: pointer;
-  transition:
-    background-color 0.14s ease,
-    box-shadow 0.14s ease;
 }
 
-.pdf-page-highlight:hover {
-  background: hsl(var(--primary) / 0.14);
+/* 可选中文本层：pdf.js TextLayer 的文字透明叠在 canvas 上，拖选时显示选区。
+   这些 CSS 变量原本由官方 viewer 提供，这里按本项目的 1:1 viewport 自行设定。 */
+.pdf-page-text-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  overflow: clip;
+  line-height: 1;
+  text-align: initial;
+  color-scheme: only light;
+  -webkit-text-size-adjust: none;
+  text-size-adjust: none;
+  --total-scale-factor: 1;
+  --scale-round-x: 1px;
+  --scale-round-y: 1px;
+  --min-font-size: 1;
+  --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size));
+  --min-font-size-inv: calc(1 / var(--min-font-size));
 }
 
-.pdf-page-highlight.is-active {
-  background: hsl(var(--primary) / 0.3);
-  box-shadow: 0 0 0 1px hsl(var(--primary) / 0.42);
+.pdf-page-text-layer :is(span, br) {
+  position: absolute;
+  color: transparent;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0% 0%;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
-.pdf-page-highlight:focus-visible {
-  outline: 2px solid hsl(var(--ring));
-  outline-offset: 1px;
+.pdf-page-text-layer > :not(.markedContent),
+.pdf-page-text-layer .markedContent span:not(.markedContent) {
+  z-index: 1;
+  --font-height: 0;
+  font-size: calc(var(--text-scale-factor) * var(--font-height));
+  --scale-x: 1;
+  --rotate: 0deg;
+  transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv));
+}
+
+.pdf-page-text-layer .markedContent {
+  display: contents;
+}
+
+.pdf-page-text-layer span[role='img'] {
+  -webkit-user-select: none;
+  user-select: none;
+  cursor: default;
+}
+
+.pdf-page-text-layer ::selection {
+  background: hsl(var(--primary) / 0.35);
+  color: transparent;
 }
 
 .pdf-listen-hint {

@@ -12,6 +12,8 @@ export interface TextWordHoverHandle {
   currentSentence: string
   showLookup: boolean
   renderWords: (text: string, sentence: string, keyPrefix: string) => ReactNode
+  /** 给 PDF 文本层这类非 React 渲染的文字定位悬停词 */
+  scheduleHover: (word: string, sentence: string, target: HTMLElement | DOMRect) => void
   handleWordClick: (word: string, sentence: string) => void
   cancelHover: () => void
   scheduleHideHover: () => void
@@ -20,8 +22,8 @@ export interface TextWordHoverHandle {
 }
 
 interface UseTextWordHoverOptions {
-  /** 生词本中的词在正文里高亮 */
-  isSavedWord: (word: string) => boolean
+  /** 生词本中的词在正文里高亮；PDF 文本层由 pdf.js 渲染，不需要 */
+  isSavedWord?: (word: string) => boolean
   /** 点击单词准备查词时调用，精听页可在这里暂停朗读 */
   onWordOpen?: () => void
 }
@@ -31,7 +33,7 @@ interface UseTextWordHoverOptions {
  * 提取成独立 hook 后，PDF 精听页可以复用 WordHoverCard 与 WordLookupModal。
  */
 export function useTextWordHover({
-  isSavedWord,
+  isSavedWord = () => false,
   onWordOpen,
 }: UseTextWordHoverOptions): TextWordHoverHandle {
   const [selectedWord, setSelectedWord] = useState('')
@@ -54,11 +56,11 @@ export function useTextWordHover({
   }, [clearTimers])
 
   const scheduleHover = useCallback(
-    (word: string, sentence: string, el: HTMLElement) => {
+    (word: string, sentence: string, target: HTMLElement | DOMRect) => {
       const clean = word.replace(/[^a-zA-Z0-9\-']/g, '')
       if (clean.length < 2) return
       clearTimers()
-      const anchor = el.getBoundingClientRect()
+      const anchor = 'getBoundingClientRect' in target ? target.getBoundingClientRect() : target
       hoverTimer.current = setTimeout(() => {
         setHover({ word: clean, sentence, anchor })
       }, 150)
@@ -122,6 +124,7 @@ export function useTextWordHover({
     currentSentence,
     showLookup,
     renderWords,
+    scheduleHover,
     handleWordClick,
     cancelHover,
     scheduleHideHover,
