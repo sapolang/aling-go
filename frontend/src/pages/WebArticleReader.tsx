@@ -366,8 +366,13 @@ export default function WebArticleReader() {
   }
 
   const handleOpenOriginal = () => {
-    if (!url) return
-    void window.api.openExternal(url).catch(() => showToast('打开原网页失败', 'error'))
+    // 从文件库打开时路由 state 没有 url，文章文件里保存了 sourceUrl，用它兜底。
+    const target = url || article?.sourceUrl
+    if (!target) {
+      showToast('这篇文章没有记录原始网址', 'error')
+      return
+    }
+    void window.api.openExternal(target).catch(() => showToast('打开原网页失败', 'error'))
   }
 
   const voiceOptions = useMemo(
@@ -491,6 +496,8 @@ export default function WebArticleReader() {
             size="sm"
             className="h-8 text-xs text-muted-foreground"
             onClick={handleOpenOriginal}
+            disabled={!url && !article?.sourceUrl}
+            title="在浏览器中打开原始网页"
           >
             <ExternalLink className="mr-1 h-3.5 w-3.5" />
             原网页
