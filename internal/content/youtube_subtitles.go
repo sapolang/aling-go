@@ -172,30 +172,47 @@ func (s *PlatformService) fetchYouTubeSubtitlesViaYtDlp(videoID string) ([]Subti
 		return nil, fmt.Errorf("YouTube 上没有可用字幕")
 	}
 
-	raw, err := os.ReadFile(pickSubtitleFile(files))
+	path, lang := pickSubtitleFile(files)
+	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("读取字幕文件失败: %w", err)
 	}
-	return parseVTT(raw)
+	cues, err := parseVTT(raw)
+	if err != nil {
+		return nil, err
+	}
+	return normalizeSubtitleCues(cues, lang), nil
 }
 
-// pickSubtitleFile 按语言优先级从 <id>.<lang>.vtt 里挑一个
-func pickSubtitleFile(files []string) string {
+// pickSubtitleFile 按语言优先级从 <id>.<lang>.vtt 里挑一个，并返回轨道语言。
+func pickSubtitleFile(files []string) (path string, lang string) {
 	byLang := make(map[string]string, len(files))
+	langOf := make(map[string]string, len(files))
 	for _, f := range files {
 		name := strings.TrimSuffix(filepath.Base(f), ".vtt")
 		if i := strings.LastIndex(name, "."); i >= 0 {
-			byLang[name[i+1:]] = f
+			lang = name[i+1:]
+			byLang[lang] = f
+			langOf[f] = lang
 		} else {
 			byLang[name] = f
+			langOf[f] = ""
 		}
 	}
-	for _, lang := range youtubeSubtitleLangPriority {
-		if f, ok := byLang[lang]; ok {
-			return f
+	for _, want := range youtubeSubtitleLangPriority {
+		if f, ok := byLang[want]; ok {
+			return f, langOf[f]
 		}
 	}
-	return files[0]
+	return files[0], langOf[files[0]]
+}
+
+// normalizeSubtitleCues 按字幕轨语言规范化文本；中文以外保持原样。
+func normalizeSubtitleCues(cues []SubtitleCue, lang string) []SubtitleCue {
+	for i := range cues {
+		cues[i].Text = normalizeByLanguage(cues[i].Text, lang)
+	}
+	return cues
 }
 
 // platformSubtitleEventKey 返回增量字幕事件使用的稳定标识。

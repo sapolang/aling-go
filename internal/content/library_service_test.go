@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -147,5 +148,25 @@ func TestSubtitleCacheRoundTrip(t *testing.T) {
 	got := s.GetCachedSubtitles(file)
 	if len(got) != 1 || got[0] != want[0] {
 		t.Fatalf("字幕缓存读取不符: %+v", got)
+	}
+}
+
+func TestGetCachedSubtitlesConvertsLegacyChineseWithoutRewriting(t *testing.T) {
+	s := newTestLibraryService(t)
+	file := writeTestFile(t, "legacy.mp4")
+	legacy := []SubtitleItem{{ID: 1, StartTime: 0, EndTime: 1, Text: "繁體中文"}}
+	s.CacheSubtitles(file, legacy)
+
+	got := s.GetCachedSubtitles(file)
+	if len(got) != 1 || got[0].Text != "繁体中文" {
+		t.Fatalf("got = %+v", got)
+	}
+
+	raw, err := os.ReadFile(filepath.Join(s.dataDir, "subtitle-cache", md5Hash(file)+".json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "繁體中文") {
+		t.Fatalf("旧缓存不应被回写: %s", raw)
 	}
 }
