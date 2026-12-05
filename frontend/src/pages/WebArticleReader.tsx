@@ -28,13 +28,8 @@ import { useTextWordHover } from '@/hooks/useTextWordHover'
 import { TTS_VOICE_STORAGE_KEY as VOICE_STORAGE_KEY } from '@/lib/tts'
 import { isSavedWord as isSavedWordShared } from '@/lib/wordMatch'
 import { useWordStore } from '@/stores/wordStore'
-import type {
-  EngineStatus,
-  InstallProgress,
-  WebArticle,
-  WebArticleBlock,
-  WebArticleSentence,
-} from '@/types/api'
+import { useTtsInstallStore } from '@/stores/ttsInstallStore'
+import type { EngineStatus, WebArticle, WebArticleBlock, WebArticleSentence } from '@/types/api'
 import './WebArticleReader.css'
 
 const RATES = [0.6, 0.8, 1, 1.2, 1.5]
@@ -148,8 +143,9 @@ export default function WebArticleReader() {
   const [status, setStatus] = useState<EngineStatus | null>(null)
   const [autoFollow, setAutoFollow] = useState(true)
   const [installOpen, setInstallOpen] = useState(false)
-  const [installing, setInstalling] = useState(false)
-  const [installProgress, setInstallProgress] = useState<InstallProgress | null>(null)
+  const installing = useTtsInstallStore((s) => s.installing)
+  const installMessage = useTtsInstallStore((s) => s.message)
+  const installPct = useTtsInstallStore((s) => s.progress)
 
   const scrollRef = useRef<HTMLDivElement>(null)
   const paragraphRefs = useRef<Map<number, HTMLElement>>(new Map())
@@ -281,10 +277,6 @@ export default function WebArticleReader() {
     return () => clearTimeout(timer)
   }, [index, autoFollow, loading])
 
-  useEffect(() => {
-    return window.api.ttsOnInstallProgress((progress) => setInstallProgress(progress))
-  }, [])
-
   // 键盘快捷键：空格播放/暂停，左右切段
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -317,24 +309,14 @@ export default function WebArticleReader() {
     localStorage.setItem(VOICE_STORAGE_KEY, nextVoice)
   }
 
+  // 下载交给全局 store 在后台进行：关闭面板或切页都不中断。
   const handleInstall = async (voiceID: string) => {
-    if (installing) return
-    setInstalling(true)
-    setInstallProgress(null)
-    try {
-      const result = await window.api.installLocalTTS(voiceID)
-      setStatus(result.status)
-      if (result.ok) {
-        setVoice(voiceID)
-        localStorage.setItem(VOICE_STORAGE_KEY, voiceID)
-        showToast('离线语音已安装，可以在发音列表中选择', 'success')
-      } else {
-        showToast(result.error || '离线语音安装失败', 'error')
-      }
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : '离线语音安装失败', 'error')
-    } finally {
-      setInstalling(false)
+    const result = await useTtsInstallStore.getState().install(voiceID)
+    if (!result) return
+    setStatus(result.status)
+    if (result.ok) {
+      setVoice(voiceID)
+      localStorage.setItem(VOICE_STORAGE_KEY, voiceID)
     }
   }
 
@@ -605,9 +587,11 @@ export default function WebArticleReader() {
                   {item.name}
                 </Button>
               ))}
-              {installing && installProgress && (
+              {installing && (
                 <p className="text-xs text-muted-foreground">
-                  正在安装：{installProgress.stage || '下载中'} {installProgress.progress ?? 0}%
+                  正在安装：{installMessage || '下载中'} {installPct}%
+                  <br />
+                  可以关闭面板，下载会在后台继续。
                 </p>
               )}
             </div>

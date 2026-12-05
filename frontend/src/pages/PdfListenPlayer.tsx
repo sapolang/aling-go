@@ -37,7 +37,8 @@ import {
   type PdfReadParagraph,
   type PdfSentenceSpan,
 } from '@/lib/pdfReader'
-import type { EngineStatus, InstallProgress } from '@/types/api'
+import { useTtsInstallStore } from '@/stores/ttsInstallStore'
+import type { EngineStatus } from '@/types/api'
 import './PdfListenPlayer.css'
 
 const RATES = [0.6, 0.8, 1, 1.2, 1.5]
@@ -91,8 +92,9 @@ export default function PdfListenPlayer() {
   const [status, setStatus] = useState<EngineStatus | null>(null)
   const [autoFollow, setAutoFollow] = useState(true)
   const [installOpen, setInstallOpen] = useState(false)
-  const [installing, setInstalling] = useState(false)
-  const [installProgress, setInstallProgress] = useState<InstallProgress | null>(null)
+  const installing = useTtsInstallStore((s) => s.installing)
+  const installMessage = useTtsInstallStore((s) => s.message)
+  const installPct = useTtsInstallStore((s) => s.progress)
   const [resumeIndex, setResumeIndex] = useState(0)
   const [scale, setScale] = useState(DEFAULT_SCALE)
   const [docVersion, setDocVersion] = useState(0)
@@ -280,13 +282,6 @@ export default function PdfListenPlayer() {
     return () => clearTimeout(timer)
   }, [globalSentenceIndex, autoFollow, reader, scale])
 
-  // 安装进度事件由后端推送，页面关闭时取消订阅。
-  useEffect(() => {
-    return window.api.ttsOnInstallProgress((progress) => {
-      setInstallProgress(progress)
-    })
-  }, [])
-
   // 离开页面时立即落盘，避免最后一段进度丢失。
   useEffect(() => {
     return () => {
@@ -343,24 +338,14 @@ export default function PdfListenPlayer() {
     localStorage.setItem(VOICE_STORAGE_KEY, nextVoice)
   }
 
+  // 下载交给全局 store 在后台进行：关闭面板或切页都不中断。
   const handleInstall = async (voiceID: string) => {
-    if (installing) return
-    setInstalling(true)
-    setInstallProgress(null)
-    try {
-      const result = await window.api.installLocalTTS(voiceID)
-      setStatus(result.status)
-      if (result.ok) {
-        setVoice(voiceID)
-        localStorage.setItem(VOICE_STORAGE_KEY, voiceID)
-        showToast('离线语音已安装，可以在发音列表中选择', 'success')
-      } else {
-        showToast(result.error || '离线语音安装失败', 'error')
-      }
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : '离线语音安装失败', 'error')
-    } finally {
-      setInstalling(false)
+    const result = await useTtsInstallStore.getState().install(voiceID)
+    if (!result) return
+    setStatus(result.status)
+    if (result.ok) {
+      setVoice(voiceID)
+      localStorage.setItem(VOICE_STORAGE_KEY, voiceID)
     }
   }
 
@@ -637,7 +622,7 @@ export default function PdfListenPlayer() {
         空格播放/暂停 · ←/→ 切段 · +/- 缩放 · 点击页面上的句子从该段连播
       </p>
 
-      <Dialog open={installOpen} onOpenChange={(open) => !installing && setInstallOpen(open)}>
+      <Dialog open={installOpen} onOpenChange={setInstallOpen}>
         <DialogContent className="max-w-md">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
@@ -684,14 +669,15 @@ export default function PdfListenPlayer() {
             <div className="space-y-1.5">
               <div className="flex items-center gap-2 text-xs text-muted-foreground">
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                {installProgress?.message || '正在准备安装…'}
+                {installMessage || '正在准备安装…'}
               </div>
               <div className="h-1.5 overflow-hidden rounded-full bg-muted">
                 <div
                   className="h-full rounded-full bg-primary transition-all"
-                  style={{ width: `${installProgress?.progress ?? 0}%` }}
+                  style={{ width: `${installPct}%` }}
                 />
               </div>
+              <p className="text-xs text-muted-foreground">可以关闭面板，下载会在后台继续。</p>
             </div>
           )}
 

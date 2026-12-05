@@ -1979,8 +1979,9 @@
   display: none !important;
 }
 
-/* DialogOverlay（半透明黑）也染成纯黑，消除边缘漏光 */
-[data-radix-popper-content-wrapper] > div:first-child {
+/* AI 全屏详解的 DialogOverlay 染成纯黑，消除边缘漏光。
+   通过 overlayClassName 精准作用到该 dialog，不影响其它弹出层。 */
+.ai-explain-overlay {
   background-color: #09090b !important;
 }
 

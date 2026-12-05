@@ -9,6 +9,7 @@ import { cancelActiveTranscription } from '@/pages/player/mediaOps'
 import { usePlayerStore } from '@/stores/playerStore'
 import { useWordStore } from '@/stores/wordStore'
 import { useUpdateStore } from '@/stores/updateStore'
+import { useTtsInstallStore } from '@/stores/ttsInstallStore'
 import {
   Home,
   Play,
@@ -154,6 +155,9 @@ export function Layout({
 
   // 下载进度订阅只建立一次，设置页卸载后仍能持续更新进度
   useEffect(() => useUpdateStore.getState().init(), [])
+
+  // 离线语音下载进度同样全局订阅：对话框关闭或页面切换不中断下载
+  useEffect(() => useTtsInstallStore.getState().init(), [])
 
   const handleCloseFile = async () => {
     if (playing || transcribing) {
