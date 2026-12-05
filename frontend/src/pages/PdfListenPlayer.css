@@ -167,14 +167,6 @@
   position: absolute;
   border-radius: 2px;
   background: transparent;
-  transition:
-    background-color 0.14s ease,
-    box-shadow 0.14s ease;
-}
-
-.pdf-page-highlight.is-active {
-  background: hsl(var(--primary) / 0.3);
-  box-shadow: 0 0 0 1px hsl(var(--primary) / 0.42);
 }
 
 /* 可选中文本层：pdf.js TextLayer 的文字透明叠在 canvas 上，拖选时显示选区。

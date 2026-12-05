@@ -29,8 +29,11 @@ import {
 import { PdfPageView } from '@/components/PdfPageView'
 import ArticleAIPanel, { type ArticleAIPanelTarget } from '@/components/ArticleAIPanel'
 import ListeningStage from '@/components/ListeningStage'
+import WordHoverCard from '@/components/WordHoverCard'
+import WordLookupModal from '@/components/WordLookupModal'
 import { showToast } from '@/components/feedback'
 import { usePdfReadAloud } from '@/hooks/usePdfReadAloud'
+import { useTextWordHover } from '@/hooks/useTextWordHover'
 import { flattenSentences, firstSentenceOfParagraph, toSentenceParagraphs } from '@/lib/listenStage'
 import { TTS_VOICE_STORAGE_KEY as VOICE_STORAGE_KEY } from '@/lib/tts'
 import {
@@ -108,6 +111,7 @@ export default function PdfListenPlayer() {
   useEffect(() => () => setListening(false), [setListening])
   const [aiTarget, setAiTarget] = useState<ArticleAIPanelTarget | null>(null)
   const [listenLoop, setListenLoop] = useState(false)
+  const wordHover = useTextWordHover({})
 
   const scrollRef = useRef<HTMLDivElement>(null)
   const readerRef = useRef<PdfDocumentData | null>(null)
@@ -595,7 +599,7 @@ export default function PdfListenPlayer() {
             scale={scale}
             sentences={sentencesByPage.get(pageNo) ?? []}
             items={reader.items}
-            activeSentenceIndex={globalSentenceIndex}
+            wordHover={wordHover}
           />
         ))}
       </div>
@@ -629,7 +633,28 @@ export default function PdfListenPlayer() {
       )}
 
       {stage === 'read' && (
-        <p className="pdf-listen-hint">+/- 缩放 · 点击顶部「AI 精读」分析当前句</p>
+        <p className="pdf-listen-hint">+/- 缩放 · 悬停单词查词 · 点击顶部「AI 精读」分析当前句</p>
+      )}
+
+      {stage === 'read' && wordHover.hover && (
+        <WordHoverCard
+          word={wordHover.hover.word}
+          sentence={wordHover.hover.sentence}
+          anchor={wordHover.hover.anchor}
+          onMouseEnter={wordHover.keepHover}
+          onMouseLeave={wordHover.scheduleHideHover}
+        />
+      )}
+      {stage === 'read' && wordHover.showLookup && (
+        <WordLookupModal
+          word={wordHover.selectedWord}
+          sentence={wordHover.currentSentence}
+          onClose={wordHover.closeLookup}
+          onAskAI={(word, sentence) => {
+            wordHover.closeLookup()
+            setAiTarget({ text: word, context: sentence })
+          }}
+        />
       )}
 
       <ArticleAIPanel

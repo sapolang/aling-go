@@ -1,7 +1,13 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
 import { TextLayer, Util } from 'pdfjs-dist'
 import type { PDFDocumentProxy, PDFPageProxy, PageViewport } from 'pdfjs-dist'
 import type { PdfSentencePart, PdfSentenceSpan, PdfTextItem, PdfTextRect } from '@/lib/pdfReader'
+
+export interface PdfWordHoverHandlers {
+  scheduleHover: (word: string, sentence: string, anchor: DOMRect) => void
+  scheduleHideHover: () => void
+  handleWordClick: (word: string, sentence: string) => void
+}
 
 interface PdfPageViewProps {
   pdf: PDFDocumentProxy
@@ -9,7 +15,7 @@ interface PdfPageViewProps {
   scale: number
   sentences: PdfSentenceSpan[]
   items: PdfTextItem[]
-  activeSentenceIndex: number
+  wordHover?: PdfWordHoverHandlers
 }
 
 interface ScreenRect {
@@ -59,6 +65,40 @@ function mergeRects(rects: PdfTextRect[], scale: number): ScreenRect[] {
 
 /** 含中文的字符范围：CJK 统一表意文字 + 全角标点。 */
 const CJK_RE = /[\u3000-\u303f\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\uffef]/
+
+// pdf.js 文本层按文本块生成 span，一个 span 可能包含多个英文单词。
+const WORD_RE = /[A-Za-z]+(?:['\u2019-][A-Za-z]+)*/g
+
+/** 按鼠标坐标定位 span 里的英文单词，并用字符 Range 得到卡片锚点。 */
+function wordAtPoint(
+  span: Element,
+  x: number,
+  y: number,
+): { word: string; anchor: DOMRect } | null {
+  const walker = document.createTreeWalker(span, NodeFilter.SHOW_TEXT)
+  let node: Node | null = walker.nextNode()
+  while (node) {
+    const text = node.textContent ?? ''
+    WORD_RE.lastIndex = 0
+    let match: RegExpExecArray | null
+    while ((match = WORD_RE.exec(text))) {
+      const range = document.createRange()
+      range.setStart(node, match.index)
+      range.setEnd(node, match.index + match[0].length)
+      const rect = range.getBoundingClientRect()
+      if (x >= rect.left - 2 && x <= rect.right + 2 && y >= rect.top - 4 && y <= rect.bottom + 4) {
+        return { word: match[0], anchor: rect }
+      }
+    }
+    node = walker.nextNode()
+  }
+  return null
+}
+
+function sentenceOfWord(sentences: PdfSentenceSpan[], word: string): string {
+  const lower = word.toLowerCase()
+  return sentences.find((item) => item.text.toLowerCase().includes(lower))?.text ?? word
+}
 
 interface TextItemWithRect {
   str: string
@@ -131,7 +171,7 @@ export function PdfPageView({
   scale,
   sentences,
   items,
-  activeSentenceIndex,
+  wordHover,
 }: PdfPageViewProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
@@ -141,6 +181,36 @@ export function PdfPageView({
   const [visible, setVisible] = useState(false)
   const [rendered, setRendered] = useState(false)
   const [error, setError] = useState('')
+
+  const hoveredWordAt = (e: MouseEvent<HTMLDivElement>) => {
+    if (!wordHover) return null
+    const span = (e.target as Element).closest('span')
+    if (!span || !textLayerRef.current?.contains(span)) return null
+    return wordAtPoint(span, e.clientX, e.clientY)
+  }
+
+  const handleTextLayerMouseMove = (e: MouseEvent<HTMLDivElement>) => {
+    if (!wordHover) return
+    // 拖选文字时不弹查词卡片；已有选区时也不覆盖选区高亮。
+    if (e.buttons !== 0 || window.getSelection()?.toString()) {
+      wordHover.scheduleHideHover()
+      return
+    }
+    const hit = hoveredWordAt(e)
+    if (!hit) {
+      wordHover.scheduleHideHover()
+      return
+    }
+    wordHover.scheduleHover(hit.word, sentenceOfWord(sentences, hit.word), hit.anchor)
+  }
+
+  const handleTextLayerClick = (e: MouseEvent<HTMLDivElement>) => {
+    if (!wordHover) return
+    if (window.getSelection()?.toString()) return
+    const hit = hoveredWordAt(e)
+    if (!hit) return
+    wordHover.handleWordClick(hit.word, sentenceOfWord(sentences, hit.word))
+  }
 
   useEffect(() => {
     let cancelled = false
@@ -277,9 +347,7 @@ export function PdfPageView({
             return rects.map((rect, rectIndex) => (
               <div
                 key={`${sentence.index}-${rectIndex}`}
-                className={`pdf-page-highlight ${
-                  sentence.index === activeSentenceIndex ? 'is-active' : ''
-                }`}
+                className="pdf-page-highlight"
                 style={{
                   left: rect.x,
                   top: rect.y,
@@ -291,7 +359,13 @@ export function PdfPageView({
           })}
         </div>
       )}
-      <div ref={textLayerRef} className="pdf-page-text-layer" />
+      <div
+        ref={textLayerRef}
+        className="pdf-page-text-layer"
+        onMouseMove={wordHover ? handleTextLayerMouseMove : undefined}
+        onMouseLeave={wordHover?.scheduleHideHover}
+        onClick={wordHover ? handleTextLayerClick : undefined}
+      />
       <span className="pdf-page-number">{pageNumber}</span>
     </div>
   )

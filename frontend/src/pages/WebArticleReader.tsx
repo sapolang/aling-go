@@ -86,16 +86,6 @@ function toReadParagraphs(blocks: WebArticleBlock[]): ReadAloudParagraph[] {
     })
 }
 
-// 渲染时按块的顺序走，同时维护一个朗读段落计数器：
-// 只有带句子的块消耗一个朗读 index，图片/空块不占用，保持与播放器对齐。
-function blockReadIndex(blocks: WebArticleBlock[], blockIndex: number): number {
-  let readIndex = -1
-  for (let i = 0; i <= blockIndex; i++) {
-    if ((blocks[i]?.sentences?.length ?? 0) > 0) readIndex++
-  }
-  return readIndex
-}
-
 // 按行内样式片段渲染句子；每个片段内部仍交给 renderWords 支持悬停查词。
 function renderStyledSentence(
   sentence: WebArticleSentence,
@@ -152,14 +142,12 @@ export default function WebArticleReader() {
   // 卸载时复位，避免从听力页跳走后 mini 条被永久隐藏
   useEffect(() => () => setListening(false), [setListening])
   const [aiTarget, setAiTarget] = useState<ArticleAIPanelTarget | null>(null)
-  const [selectedSentenceKey, setSelectedSentenceKey] = useState('')
   const [listenLoop, setListenLoop] = useState(false)
   const installing = useTtsInstallStore((s) => s.installing)
   const installMessage = useTtsInstallStore((s) => s.message)
   const installPct = useTtsInstallStore((s) => s.progress)
 
   const scrollRef = useRef<HTMLDivElement>(null)
-  const paragraphRefs = useRef<Map<number, HTMLElement>>(new Map())
   const restoreRef = useRef<number | null>(null)
 
   const blocks = useMemo(() => article?.blocks ?? [], [article])
@@ -215,7 +203,6 @@ export default function WebArticleReader() {
     player.pause()
     listener.pause()
     setAiTarget(null)
-    setSelectedSentenceKey('')
     if (nextStage === 'listen') {
       listener.seek(firstSentenceOfParagraph(listenSentences, player.index))
     }
@@ -342,18 +329,6 @@ export default function WebArticleReader() {
       setVoice(voiceID)
       localStorage.setItem(VOICE_STORAGE_KEY, voiceID)
     }
-  }
-
-  // 阅读阶段点击句子：记录阅读位置和高亮，并交给精读助手
-  const handleSentenceClick = (
-    readIndex: number,
-    sentence: WebArticleSentence,
-    paragraphText: string,
-    sentenceKey: string,
-  ) => {
-    if (readIndex >= 0) seek(readIndex)
-    setSelectedSentenceKey(sentenceKey)
-    setAiTarget({ text: sentence.text, context: paragraphText })
   }
 
   // 从当前朗读位置打开精读助手，给句子级提问一个明确入口
@@ -533,8 +508,6 @@ export default function WebArticleReader() {
       >
         <article className="wa-article">
           {blocks.map((block, blockIndex) => {
-            const readIndex = blockReadIndex(blocks, blockIndex)
-            const isActiveParagraph = readIndex >= 0 && readIndex === index
             if (block.kind === 'img' && block.imageUrl) {
               return (
                 <figure key={`block-${blockIndex}`} className="wa-figure">
@@ -549,37 +522,11 @@ export default function WebArticleReader() {
             if (!sentences.length) return null
             const Tag = BLOCK_TAGS[block.kind] ?? 'p'
             return (
-              <Tag
-                key={`block-${blockIndex}`}
-                ref={(el: HTMLElement | null) => {
-                  if (readIndex < 0) return
-                  if (el) paragraphRefs.current.set(readIndex + 1, el)
-                  else paragraphRefs.current.delete(readIndex + 1)
-                }}
-                className={`wa-block wa-block-${block.kind} ${isActiveParagraph ? 'is-active' : ''}`}
-                onClick={() => {
-                  setSelectedSentenceKey('')
-                  if (readIndex >= 0) seek(readIndex)
-                }}
-              >
+              <Tag key={`block-${blockIndex}`} className={`wa-block wa-block-${block.kind}`}>
                 {sentences.map((sentence, sentenceIndexInBlock) => {
                   const sentenceKey = `${blockIndex}-${sentenceIndexInBlock}`
-                  const isCurrent = selectedSentenceKey === sentenceKey
                   return (
-                    <span
-                      key={sentenceKey}
-                      className={`wa-sentence ${isCurrent ? 'is-current' : ''}`}
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        handleSentenceClick(
-                          readIndex,
-                          sentence,
-                          sentences.map((item) => item.text).join(' '),
-                          sentenceKey,
-                        )
-                      }}
-                      title="点击查看 AI 精读"
-                    >
+                    <span key={sentenceKey} className="wa-sentence">
                       {renderStyledSentence(sentence, sentenceKey, wordHover.renderWords)}{' '}
                     </span>
                   )
