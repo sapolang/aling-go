@@ -28,7 +28,7 @@ const (
 )
 
 // Service 是暴露给前端的 TTS 统一调度器：Edge 在线优先，失败后使用 data/tts
-// 下的本地 C++ 二进制，最后返回 fallback 让前端使用浏览器原生语音。
+// 下的本地 Sherpa / Piper 二进制，最后返回 fallback 让前端使用浏览器原生语音。
 type Service struct {
 	app     *application.App
 	dataDir string
@@ -59,7 +59,7 @@ func (s *Service) ServiceShutdown() error {
 	return nil
 }
 
-// SynthesizeSentence 合成单句音频。优先在线 Edge-TTS，其次本地 Piper/Sherpa。
+// SynthesizeSentence 合成单句音频。优先在线 Edge-TTS，其次本地 Sherpa/Piper。
 // 两个引擎都不可用时返回 Engine=fallback，前端自动使用 window.speechSynthesis。
 func (s *Service) SynthesizeSentence(text string, voice string) SynthesizeResult {
 	text = strings.TrimSpace(text)
@@ -71,7 +71,9 @@ func (s *Service) SynthesizeSentence(text string, voice string) SynthesizeResult
 		if result, ok := s.synthesizeLocal(text, voice); ok {
 			return result
 		}
-		if result, ok := s.synthesizeEdge(text, DefaultEdgeVoice); ok {
+		// 本地音色不可用时，回退到语言与性别一致的在线音色，
+		// 避免英式男声被读成默认的美式女声。
+		if result, ok := s.synthesizeEdge(text, edgeVoiceForLocal(voice)); ok {
 			return result
 		}
 	} else {
@@ -148,12 +150,14 @@ func (s *Service) synthesizeLocal(text, voice string) (SynthesizeResult, bool) {
 		s.logger().Debug("local tts failed", "error", err)
 		return SynthesizeResult{}, false
 	}
-	model := s.local.modelForVoice(voice)
+	// 音色 ID 用请求值即可：本地模型可能来自 sherpa-models 或 piper 的 models 目录，
+	// 用实际文件路径会丢失 ID，导致前端缓存 key 不稳定。
+	id := strings.TrimSuffix(filepath.Base(strings.TrimSpace(voice)), ".onnx")
 	return SynthesizeResult{
 		AudioBase64: base64.StdEncoding.EncodeToString(audio),
 		MimeType:    "audio/wav",
 		Engine:      EngineLocal,
-		Voice:       strings.TrimSuffix(filepath.Base(model), ".onnx"),
+		Voice:       id,
 	}, true
 }
 
@@ -162,7 +166,10 @@ func (s *Service) synthesizeLocal(text, voice string) (SynthesizeResult, bool) {
 // 前端可据此在 UI 上标注「在线引擎当前不可用」。
 func (s *Service) TTSStatus() EngineStatus {
 	models := s.local.models()
-	binary := s.local.binaryPath()
+	binary := s.local.sherpaBinary()
+	if binary == "" {
+		binary = s.local.binaryPath()
+	}
 	s.mu.Lock()
 	edgeAvailable := s.edgeFailStreak < edgeFailThreshold
 	s.mu.Unlock()

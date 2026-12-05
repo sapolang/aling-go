@@ -3,6 +3,7 @@ package tts
 import (
 	"archive/tar"
 	"archive/zip"
+	"compress/bzip2"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -18,13 +19,20 @@ import (
 )
 
 const (
-	piperReleaseBase = "https://github.com/rhasspy/piper/releases/download/2023.11.14-2/"
+	// sherpaVersion 固定引擎版本：Piper 官方 macOS aarch64 包实际是 x86_64 构建，
+	// 在未安装 Rosetta 的 Apple Silicon 上无法运行，因此改用 sherpa-onnx 预编译包。
+	sherpaVersion     = "v2.0.3"
+	sherpaReleaseBase = "https://github.com/k2-fsa/sherpa-onnx/releases/download/"
+	// sherpaModelsBase 提供与 Piper 兼容的 VITS 模型包，内含 tokens.txt。
+	sherpaModelsBase = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/"
+	// sherpaEnglishLexicon 是英文 VITS 模型必需的发音词典（v2 起不再内置 espeak 前端）。
+	sherpaEnglishLexicon = "lexicon-en-us.txt"
 
 	// maxInstallFileSize 限制从压缩包中解压的单个文件，避免压缩炸弹占满磁盘。
 	maxInstallFileSize = int64(512 << 20)
 )
 
-// voiceDownload 描述一个可安装的本地 Piper 语音。
+// voiceDownload 描述一个可安装的本地语音。
 // SHA256 填入后，下载完成会校验；留空则跳过（调试期用）。
 type voiceDownload struct {
 	ID     string
@@ -33,22 +41,21 @@ type voiceDownload struct {
 	SHA256 string
 }
 
-// localVoiceCatalog 是当前仓库内置的三种英文 Piper medium 模型。
-// 每个模型的 SHA256 可从 HuggingFace rhasspy/piper-voices 仓库的 LFS 指针或
-// model_card.json 中获取，固定版本后填入即可防供应链污染。
+// localVoiceCatalog 是当前内置的三种英文语音模型，模型 ID 与前端选项保持一致。
+// 模型包来自 k2-fsa/sherpa-onnx 的 tts-models，解压后含 .onnx 与 tokens.txt。
 var localVoiceCatalog = []voiceDownload{
-	{ID: "en_US-lessac-medium", Name: "Lessac · 美式女声（推荐）", Path: "en/en_US/lessac/medium/en_US-lessac-medium.onnx"},
-	{ID: "en_US-amy-medium", Name: "Amy · 美式女声", Path: "en/en_US/amy/medium/en_US-amy-medium.onnx"},
-	{ID: "en_GB-alan-medium", Name: "Alan · 英式男声", Path: "en/en_GB/alan/medium/en_GB-alan-medium.onnx"},
+	{ID: "en_US-lessac-medium", Name: "Lessac · 美式女声（推荐）", Path: "vits-piper-en_US-lessac-medium.tar.bz2"},
+	{ID: "en_US-amy-medium", Name: "Amy · 美式女声", Path: "vits-piper-en_US-amy-medium.tar.bz2"},
+	{ID: "en_GB-alan-medium", Name: "Alan · 英式男声", Path: "vits-piper-en_GB-alan-medium.tar.bz2"},
 }
 
-// piperEngineHashes 是 Piper 引擎各平台压缩包的 SHA256。
-// key 为 piperAssetForPlatform 返回的 filename，固定版本后填入即可防下载源被替换。
-var piperEngineHashes = map[string]string{
+// sherpaEngineHashes 是 sherpa-onnx 引擎各平台压缩包的 SHA256。
+// key 为 sherpaAssetForPlatform 返回的 filename，固定版本后填入即可防下载源被替换。
+var sherpaEngineHashes = map[string]string{
 	// TODO: 从 GitHub Releases 下载各平台压缩包后运行 shasum -a 256 填入
 }
 
-// installLocal 下载 Piper 可执行文件与指定语音模型。已存在的部分会跳过，
+// installLocal 下载 sherpa-onnx 引擎、英文发音词典与指定语音模型。已存在的部分会跳过，
 // 因此重复点击安装是安全的。
 func (s *Service) installLocal(ctx context.Context, voice string, emit func(InstallProgress)) error {
 	spec, ok := findVoiceSpec(voice)
@@ -56,53 +63,62 @@ func (s *Service) installLocal(ctx context.Context, voice string, emit func(Inst
 		return fmt.Errorf("不支持的离线发音：%s", voice)
 	}
 
-	if s.local.binaryPath() == "" {
-		emit(InstallProgress{Progress: 1, Status: "binary", Message: "正在下载本地语音引擎…", Voice: spec.ID})
-		assetURL, archiveName, err := piperAssetForPlatform()
+	if s.local.sherpaBinary() == "" {
+		emit(InstallProgress{Progress: 1, Status: "binary", Message: "正在下载离线语音引擎…", Voice: spec.ID})
+		assetURL, archiveName, err := sherpaAssetForPlatform()
 		if err != nil {
 			return err
 		}
-		wantHash := piperEngineHashes[archiveName]
+		wantHash := sherpaEngineHashes[archiveName]
 		archivePath := filepath.Join(s.local.ttsDir(), "downloads", archiveName)
 		if err := downloadToFile(ctx, assetURL, archivePath, wantHash, func(pct int) {
-			emit(InstallProgress{Progress: 1 + pct*44/100, Status: "binary", Message: fmt.Sprintf("本地语音引擎 %d%%", pct), Voice: spec.ID})
+			emit(InstallProgress{Progress: 1 + pct*34/100, Status: "binary", Message: fmt.Sprintf("离线语音引擎 %d%%", pct), Voice: spec.ID})
 		}); err != nil {
-			return fmt.Errorf("下载本地语音引擎失败：%w", err)
+			return fmt.Errorf("下载离线语音引擎失败：%w", err)
 		}
 		defer func() { _ = os.Remove(archivePath) }()
-		emit(InstallProgress{Progress: 46, Status: "extract", Message: "正在解压本地语音引擎…", Voice: spec.ID})
-		target := filepath.Join(s.local.ttsDir(), "piper-dist")
+		emit(InstallProgress{Progress: 36, Status: "extract", Message: "正在解压离线语音引擎…", Voice: spec.ID})
+		target := filepath.Join(s.local.ttsDir(), "sherpa-dist")
 		if err := extractArchive(archivePath, target); err != nil {
-			return fmt.Errorf("解压本地语音引擎失败：%w", err)
+			return fmt.Errorf("解压离线语音引擎失败：%w", err)
 		}
-		if binary := s.local.binaryPath(); binary == "" {
-			return fmt.Errorf("解压完成但没有找到 piper 可执行文件")
-		} else if runtime.GOOS != "windows" {
+		binary := s.local.sherpaBinary()
+		if binary == "" {
+			return fmt.Errorf("解压完成但没有找到 sherpa-onnx-offline-tts 可执行文件")
+		}
+		if runtime.GOOS != "windows" {
 			//nolint:gosec // 安装的语音引擎是可执行文件，必须保留执行权限。
 			_ = os.Chmod(binary, 0o755)
 		}
 	}
 
-	if s.local.findModelPath(spec.ID) == "" {
-		modelDir := filepath.Join(s.local.ttsDir(), "models")
-		if err := os.MkdirAll(modelDir, 0o755); err != nil {
-			return err
+	// 英文 VITS 模型必须搭配 lexicon，否则 sherpa 无法把文本转换为音素。
+	lexiconPath := filepath.Join(s.local.ttsDir(), sherpaEnglishLexicon)
+	if !fileExists(lexiconPath) {
+		emit(InstallProgress{Progress: 40, Status: "lexicon", Message: "正在下载发音词典…", Voice: spec.ID})
+		if err := downloadToFile(ctx, sherpaModelsBase+sherpaEnglishLexicon, lexiconPath, "", func(pct int) {
+			emit(InstallProgress{Progress: 40 + pct*8/100, Status: "lexicon", Message: fmt.Sprintf("发音词典 %d%%", pct), Voice: spec.ID})
+		}); err != nil {
+			return fmt.Errorf("下载发音词典失败：%w", err)
 		}
-		baseURL := "https://huggingface.co/rhasspy/piper-voices/resolve/main/" + spec.Path
-		modelPath := filepath.Join(modelDir, spec.ID+".onnx")
-		configPath := modelPath + ".json"
+	}
 
+	if _, ok := s.local.findSherpaModel(spec.ID); !ok {
 		emit(InstallProgress{Progress: 50, Status: "model", Message: "正在下载语音模型…", Voice: spec.ID})
-		if err := downloadToFile(ctx, baseURL, modelPath, spec.SHA256, func(pct int) {
-			emit(InstallProgress{Progress: 50 + pct*30/100, Status: "model", Message: fmt.Sprintf("语音模型 %d%%", pct), Voice: spec.ID})
+		archivePath := filepath.Join(s.local.ttsDir(), "downloads", spec.Path)
+		if err := downloadToFile(ctx, sherpaModelsBase+spec.Path, archivePath, spec.SHA256, func(pct int) {
+			emit(InstallProgress{Progress: 50 + pct*40/100, Status: "model", Message: fmt.Sprintf("语音模型 %d%%", pct), Voice: spec.ID})
 		}); err != nil {
 			return fmt.Errorf("下载语音模型失败：%w", err)
 		}
-		emit(InstallProgress{Progress: 82, Status: "model", Message: "正在下载模型配置…", Voice: spec.ID})
-		if err := downloadToFile(ctx, baseURL+".json", configPath, "", func(pct int) {
-			emit(InstallProgress{Progress: 82 + pct*16/100, Status: "model", Message: fmt.Sprintf("模型配置 %d%%", pct), Voice: spec.ID})
-		}); err != nil {
-			return fmt.Errorf("下载模型配置失败：%w", err)
+		defer func() { _ = os.Remove(archivePath) }()
+		emit(InstallProgress{Progress: 92, Status: "extract", Message: "正在解压语音模型…", Voice: spec.ID})
+		target := filepath.Join(s.local.ttsDir(), "sherpa-models")
+		if err := extractArchive(archivePath, target); err != nil {
+			return fmt.Errorf("解压语音模型失败：%w", err)
+		}
+		if _, ok := s.local.findSherpaModel(spec.ID); !ok {
+			return fmt.Errorf("解压完成但没有找到可用的语音模型")
 		}
 	}
 
@@ -122,32 +138,37 @@ func findVoiceSpec(id string) (voiceDownload, bool) {
 	return voiceDownload{}, false
 }
 
-func piperAssetForPlatform() (url, filename string, err error) {
+// sherpaAssetForPlatform 返回当前平台对应的 sherpa-onnx 预编译包。
+func sherpaAssetForPlatform() (url, filename string, err error) {
 	var asset string
 	switch runtime.GOOS {
 	case "darwin":
 		switch runtime.GOARCH {
 		case "arm64":
-			asset = "piper_macos_aarch64.tar.gz"
+			asset = "osx-arm64-shared"
 		case "amd64":
-			asset = "piper_macos_x64.tar.gz"
+			asset = "osx-x64-shared"
 		}
 	case "windows":
-		asset = "piper_windows_amd64.zip"
+		switch runtime.GOARCH {
+		case "arm64":
+			asset = "win-arm64-shared-MD-Release"
+		case "amd64":
+			asset = "win-x64-shared-MD-Release"
+		}
 	case "linux":
 		switch runtime.GOARCH {
 		case "amd64":
-			asset = "piper_linux_x86_64.tar.gz"
+			asset = "linux-x64-shared"
 		case "arm64":
-			asset = "piper_linux_aarch64.tar.gz"
-		case "arm":
-			asset = "piper_linux_armv7l.tar.gz"
+			asset = "linux-aarch64-shared-cpu"
 		}
 	}
 	if asset == "" {
-		return "", "", fmt.Errorf("当前平台 %s/%s 暂不提供自动安装的 Piper 版本", runtime.GOOS, runtime.GOARCH)
+		return "", "", fmt.Errorf("当前平台 %s/%s 暂不提供自动安装的离线语音引擎", runtime.GOOS, runtime.GOARCH)
 	}
-	return piperReleaseBase + asset, asset, nil
+	filename = fmt.Sprintf("sherpa-onnx-%s-%s.tar.bz2", sherpaVersion, asset)
+	return sherpaReleaseBase + sherpaVersion + "/" + filename, filename, nil
 }
 
 // downloadToFile 先写临时文件再原子改名，失败时不会留下半截模型。
@@ -254,11 +275,22 @@ func extractArchive(archivePath, targetDir string) error {
 	switch {
 	case strings.HasSuffix(lower, ".zip"):
 		return extractZip(archivePath, targetDir)
+	case strings.HasSuffix(lower, ".tar.bz2"), strings.HasSuffix(lower, ".tbz2"):
+		return extractTarBz2(archivePath, targetDir)
 	case strings.HasSuffix(lower, ".tar.gz"), strings.HasSuffix(lower, ".tgz"):
 		return extractTarGz(archivePath, targetDir)
 	default:
 		return fmt.Errorf("不支持的压缩格式：%s", filepath.Base(archivePath))
 	}
+}
+
+func extractTarBz2(archivePath, targetDir string) error {
+	file, err := os.Open(archivePath)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	return extractTar(bzip2.NewReader(file), targetDir)
 }
 
 func extractTarGz(archivePath, targetDir string) error {
@@ -272,10 +304,13 @@ func extractTarGz(archivePath, targetDir string) error {
 		return err
 	}
 	defer func() { _ = gz.Close() }()
+	return extractTar(gz, targetDir)
+}
 
-	reader := tar.NewReader(gz)
+func extractTar(reader io.Reader, targetDir string) error {
+	tarReader := tar.NewReader(reader)
 	for {
-		header, err := reader.Next()
+		header, err := tarReader.Next()
 		if errors.Is(err, io.EOF) {
 			return nil
 		}
@@ -303,7 +338,7 @@ func extractTarGz(archivePath, targetDir string) error {
 			if err != nil {
 				return err
 			}
-			written, err := io.Copy(out, io.LimitReader(reader, maxInstallFileSize+1))
+			written, err := io.Copy(out, io.LimitReader(tarReader, maxInstallFileSize+1))
 			if err != nil {
 				_ = out.Close()
 				return err
