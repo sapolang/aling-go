@@ -60,23 +60,103 @@ func (e *localEngine) piperCandidates() []string {
 	return out
 }
 
-func (e *localEngine) sherpaCandidates() []string {
-	names := []string{"sherpa-onnx-offline-tts"}
+func (e *localEngine) sherpaDistDir() string {
+	return filepath.Join(e.ttsDir(), "sherpa-dist")
+}
+
+// sherpaBinary 在 sherpa-dist 的版本目录下查找 sherpa-onnx-offline-tts。
+func (e *localEngine) sherpaBinary() string {
+	name := "sherpa-onnx-offline-tts"
 	if runtime.GOOS == "windows" {
-		names = []string{"sherpa-onnx-offline-tts.exe"}
+		name += ".exe"
+	}
+	fixed := []string{
+		filepath.Join(e.ttsDir(), "sherpa", name),
+		filepath.Join(e.ttsDir(), "sherpa-onnx", name),
+		filepath.Join(e.sherpaDistDir(), "bin", name),
+		filepath.Join(e.ttsDir(), name),
+	}
+	if path := firstExisting(fixed); path != "" {
+		return path
+	}
+	var found string
+	_ = filepath.WalkDir(e.sherpaDistDir(), func(path string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() || found != "" {
+			return nil
+		}
+		if strings.EqualFold(filepath.Base(path), name) {
+			found = path
+		}
+		return nil
+	})
+	return found
+}
+
+// sherpaModel 描述 sherpa 合成所需的模型与 tokens 路径。
+type sherpaModel struct {
+	model  string
+	tokens string
+}
+
+func modelInDir(dir, id string) (sherpaModel, bool) {
+	model := filepath.Join(dir, id+".onnx")
+	if !fileExists(model) {
+		return sherpaModel{}, false
+	}
+	tokens := filepath.Join(dir, "tokens.txt")
+	if !fileExists(tokens) {
+		return sherpaModel{}, false
+	}
+	return sherpaModel{model: model, tokens: tokens}, true
+}
+
+// findSherpaModel 查找同时包含 .onnx 与 tokens.txt 的模型目录。
+// 只有 onnx 而没有 tokens 的旧 Piper 模型不能用于 sherpa 合成。
+func (e *localEngine) findSherpaModel(voice string) (sherpaModel, bool) {
+	id := strings.TrimSuffix(filepath.Base(strings.TrimSpace(voice)), ".onnx")
+	if id == "" || id != filepath.Base(id) {
+		return sherpaModel{}, false
 	}
 	dirs := []string{
-		filepath.Join(e.ttsDir(), "sherpa"),
-		filepath.Join(e.ttsDir(), "sherpa-onnx"),
-		e.ttsDir(),
+		filepath.Join(e.ttsDir(), "sherpa-models", "vits-piper-"+id),
+		filepath.Join(e.ttsDir(), "sherpa-models", id),
+		filepath.Join(e.ttsDir(), "models", id),
+		filepath.Join(e.ttsDir(), id),
 	}
-	var out []string
 	for _, dir := range dirs {
-		for _, name := range names {
-			out = append(out, filepath.Join(dir, name))
+		if found, ok := modelInDir(dir, id); ok {
+			return found, true
 		}
 	}
-	return out
+	var result sherpaModel
+	var ok bool
+	_ = filepath.WalkDir(e.ttsDir(), func(path string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() || ok {
+			return nil
+		}
+		if strings.EqualFold(filepath.Base(path), id+".onnx") {
+			if found, matched := modelInDir(filepath.Dir(path), id); matched {
+				result, ok = found, true
+			}
+		}
+		return nil
+	})
+	return result, ok
+}
+
+// sherpaModelForVoice 只匹配用户选中的音色，不跨音色回退。
+// 回退到别的模型会让英式男声被读成美式女声，语义错误应由上层按音色映射处理。
+func (e *localEngine) sherpaModelForVoice(voice string) (sherpaModel, bool) {
+	return e.findSherpaModel(voice)
+}
+
+// englishLexicon 返回英文 VITS 模型使用的发音词典；sherpa v2 不再内置 espeak 前端。
+func (e *localEngine) englishLexicon(modelDir string) string {
+	return firstExisting([]string{
+		filepath.Join(e.ttsDir(), sherpaEnglishLexicon),
+		filepath.Join(e.ttsDir(), "sherpa-models", sherpaEnglishLexicon),
+		filepath.Join(modelDir, sherpaEnglishLexicon),
+	})
 }
 
 // models 扫描 data/tts 下的 .onnx 模型，作为本地可选发音。
@@ -84,6 +164,11 @@ func (e *localEngine) models() []Voice {
 	seen := map[string]bool{}
 	var models []Voice
 	root := e.ttsDir()
+	// 只列出能被实际引擎使用的模型：Sherpa 需要同目录的 tokens.txt；
+	// 旧 Piper 模型仅在尚未安装 Sherpa 引擎时作为兼容保留，避免下载不完整的
+	// 历史文件出现在发音下拉里却无法合成。
+	sherpaInstalled := e.sherpaBinary() != ""
+	legacyPiper := !sherpaInstalled && e.binaryPath() != ""
 	_ = filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
 		if err != nil || entry.IsDir() {
 			return nil
@@ -93,6 +178,9 @@ func (e *localEngine) models() []Voice {
 		}
 		id := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
 		if id == "" || seen[id] {
+			return nil
+		}
+		if _, ok := modelInDir(filepath.Dir(path), id); !ok && !legacyPiper {
 			return nil
 		}
 		seen[id] = true
@@ -109,22 +197,16 @@ func (e *localEngine) models() []Voice {
 	return models
 }
 
-// modelForVoice 先按发音 ID 匹配，找不到时回退到默认模型或第一个可用模型。
+// modelForVoice 只匹配用户选中的音色，不跨音色回退到默认模型。
 func (e *localEngine) modelForVoice(voice string) string {
 	id := strings.TrimSuffix(filepath.Base(strings.TrimSpace(voice)), ".onnx")
-	models := e.models()
-	if id != "" {
-		for _, model := range models {
-			if strings.EqualFold(model.ID, id) {
-				return e.findModelPath(model.ID)
-			}
+	if id == "" {
+		return ""
+	}
+	for _, model := range e.models() {
+		if strings.EqualFold(model.ID, id) {
+			return e.findModelPath(model.ID)
 		}
-	}
-	if path := e.findModelPath(DefaultLocalVoice); path != "" {
-		return path
-	}
-	if len(models) > 0 {
-		return e.findModelPath(models[0].ID)
 	}
 	return ""
 }
@@ -154,34 +236,33 @@ func (e *localEngine) findModelPath(id string) string {
 	return found
 }
 
-// synthesize 优先用 Piper 的 --output-raw 管道取 PCM；失败时尝试 Sherpa-ONNX。
+// synthesize 优先用 Sherpa-ONNX（官方提供 arm64 预编译包），失败时再尝试 Piper。
 func (e *localEngine) synthesize(ctx context.Context, text, voice string) ([]byte, error) {
-	model := e.modelForVoice(voice)
-	if model == "" {
-		return nil, fmt.Errorf("本地 TTS 尚未安装语音模型")
-	}
-
 	var errors []string
-	if piper := e.binaryPath(); piper != "" {
-		audio, err := e.synthesizePiper(ctx, piper, model, text)
-		if err == nil && len(audio) > 0 {
-			return audio, nil
-		}
-		if err != nil {
-			errors = append(errors, "Piper: "+err.Error())
+	if sherpa := e.sherpaBinary(); sherpa != "" {
+		if model, ok := e.sherpaModelForVoice(voice); ok {
+			audio, err := e.synthesizeSherpa(ctx, sherpa, model, text)
+			if err == nil && len(audio) > 0 {
+				return audio, nil
+			}
+			if err != nil {
+				errors = append(errors, "Sherpa: "+err.Error())
+			}
 		}
 	}
-	if sherpa := firstExisting(e.sherpaCandidates()); sherpa != "" {
-		audio, err := e.synthesizeSherpa(ctx, sherpa, model, text)
-		if err == nil && len(audio) > 0 {
-			return audio, nil
-		}
-		if err != nil {
-			errors = append(errors, "Sherpa: "+err.Error())
+	if piper := e.binaryPath(); piper != "" {
+		if model := e.modelForVoice(voice); model != "" {
+			audio, err := e.synthesizePiper(ctx, piper, model, text)
+			if err == nil && len(audio) > 0 {
+				return audio, nil
+			}
+			if err != nil {
+				errors = append(errors, "Piper: "+err.Error())
+			}
 		}
 	}
 	if len(errors) == 0 {
-		errors = append(errors, "未找到本地 TTS 二进制")
+		errors = append(errors, "本地 TTS 尚未安装语音模型")
 	}
 	return nil, fmt.Errorf("%s", strings.Join(errors, "；"))
 }
@@ -251,14 +332,10 @@ func (e *localEngine) synthesizePiperFile(ctx context.Context, binary, model, te
 	return os.ReadFile(tmpPath)
 }
 
-func (e *localEngine) synthesizeSherpa(ctx context.Context, binary, model, text string) ([]byte, error) {
-	dir := filepath.Dir(model)
-	tokens := firstExisting([]string{
-		filepath.Join(dir, "tokens.txt"),
-		filepath.Join(e.ttsDir(), "tokens.txt"),
-	})
-	if tokens == "" {
-		return nil, fmt.Errorf("缺少 tokens.txt")
+func (e *localEngine) synthesizeSherpa(ctx context.Context, binary string, model sherpaModel, text string) ([]byte, error) {
+	lexicon := e.englishLexicon(filepath.Dir(model.model))
+	if lexicon == "" {
+		return nil, fmt.Errorf("缺少 %s，请重新安装离线语音", sherpaEnglishLexicon)
 	}
 	if err := os.MkdirAll(e.ttsDir(), 0o755); err != nil {
 		return nil, err
@@ -272,17 +349,12 @@ func (e *localEngine) synthesizeSherpa(ctx context.Context, binary, model, text 
 	defer func() { _ = os.Remove(tmpPath) }()
 
 	args := []string{
-		"--model=" + model,
-		"--tokens=" + tokens,
+		"--vits-model=" + model.model,
+		"--vits-tokens=" + model.tokens,
+		"--vits-lexicon=" + lexicon,
 		"--output-filename=" + tmpPath,
+		text,
 	}
-	if voices := firstExisting([]string{filepath.Join(dir, "voices.bin"), filepath.Join(e.ttsDir(), "voices.bin")}); voices != "" {
-		args = append(args, "--voices="+voices)
-	}
-	if dataDir := firstExistingDir([]string{filepath.Join(dir, "espeak-ng-data"), filepath.Join(e.ttsDir(), "espeak-ng-data")}); dataDir != "" {
-		args = append(args, "--data-dir="+dataDir)
-	}
-	args = append(args, text)
 
 	cmd := proc.CommandContext(ctx, binary, args...)
 	var stderr bytes.Buffer
