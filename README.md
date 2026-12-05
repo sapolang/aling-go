@@ -15,13 +15,15 @@
 
 ## 功能
 
-- **媒体播放**：播放本地视频/音频，SRT 字幕同步，波形可视化与播放记忆。
-- **AI 字幕**：没有字幕的音视频用 Whisper.cpp 转录；模型可在设置中下载、切换。
+- **媒体播放**：播放本地视频/音频，SRT 字幕同步，波形可视化与播放记忆；mini 播放条支持字幕显示与播放/暂停快捷键。
+- **AI 字幕**：没有字幕的音视频用 Whisper.cpp 分段实时增量转录；模型可在设置中下载、切换；中文字幕（含 YouTube 繁体字幕轨）自动转为简体，旧缓存读取时自动转换。
+- **PDF / 网页精听精读**：PDF 和网页文章先阅读后听力，逐句 TTS 朗读与查词；网页文章可抓取正文保存到文件库。
+- **TTS 朗读**：Edge 在线音色优先，连续失败后自动降级到本地 sherpa-onnx 离线语音包，再降级到浏览器语音；发音与离线语音包在精听/精读页选择、安装。
 - **查词与收藏**：播放时划词查词，一键收藏句子片段，按标签归类。
 - **生词库 + SRS**：Anki 式间隔复习（EF、间隔、重复次数），支持拼写练习与复习统计。
 - **文章打字**：按分类阅读文章，记录正确率与 WPM，并配有理解题。
 - **播客 / RSS**：订阅 RSS，下载单集；支持把 YouTube、B 站频道转为 RSS，B 站可扫码登录后播放。
-- **AI 翻译**：OpenAI 兼容接口（DeepSeek 等），字幕与片段流式翻译，Key 只保存在本地。
+- **AI 翻译与精读**：OpenAI 兼容接口（DeepSeek 等），字幕与片段流式翻译、句子讲解与追问，Key 只保存在本地。
 - **学习数据**：学习历史、学习统计、词表导入导出、本地自动备份、应用内更新（支持断点续传）。
 
 ## 下载
@@ -151,6 +153,7 @@ go test ./...                     # Go 测试
 make vet                          # go vet
 make lint                         # golangci-lint
 make test                         # 前端 typecheck + ESLint
+make typecheck                    # 仅前端 TypeScript 检查
 make sqlc                         # 由 schema/queries 重新生成数据访问代码
 cd frontend && npm run build      # TypeScript 检查 + 构建
 cd frontend && npm run format:check
@@ -169,11 +172,15 @@ cd frontend && npm run format:check
 |------|------|
 | `userData.db` | 生词、标签、复习进度、收藏、历史、打字记录、AI 缓存 |
 | `library.json` | 媒体库目录结构 |
-| `settings.json` | 通用设置（Whisper 模型/语言、RSS 代理、AI 端点） |
+| `settings.json` | 通用设置（Whisper 模型/语言、RSS 代理、AI 端点与模型） |
 | `secrets.json` | 敏感凭据（AI API Key、B站 Cookie），权限 0600 |
 | `backups/` | 自动备份（保留最近 7 份） |
 | `subtitle-cache/` | 在线字幕与转录结果缓存 |
 | `whisper-models/` | 下载的 Whisper 模型 |
+| `web-articles/` | 保存的网页文章正文 |
+| `podcasts/` | 下载的播客单集（按订阅分组） |
+| `tts/` | 下载的 sherpa-onnx 离线引擎、语音包与发音词典 |
+| `temp-transcript/` | 转录过程临时文件 |
 
 内置的 `dict.db`（ECDICT 词典）与 `articles.db`（文章/分类）随应用发布，不写入用户数据目录。
 
@@ -188,6 +195,8 @@ cd frontend && npm run format:check
 | 状态管理 | Zustand |
 | 数据库 | SQLite（`modernc.org/sqlite`） |
 | 语音转录 / 媒体处理 | Whisper.cpp · FFmpeg（sidecar） |
+| 语音合成 | Edge TTS（在线）· sherpa-onnx / Piper（离线语音包） |
+| 繁简转换 | OpenCC（t2s，内嵌词典） |
 | 在线字幕 / 音轨下载 | yt-dlp（sidecar） |
 
 ## 项目结构
@@ -197,15 +206,21 @@ aling-go/
 ├── main.go              # 入口：嵌入前端产物，调用 bootstrap.Run
 ├── internal/
 │   ├── bootstrap/       # 启动编排、服务注册、窗口与托盘
+│   ├── config/          # 设置与凭据持久化（settings.json / secrets.json）
 │   ├── core/            # 数据库连接、schema、迁移
 │   ├── study/           # 单词、标签、SRS、收藏、词典进度
-│   ├── content/         # 文章、媒体库、播放、字幕、转录、RSS
-│   ├── system/          # 平台能力、备份、更新、AI 翻译
+│   ├── content/         # 媒体库、播放、字幕、转录、RSS、PDF、网页文章
+│   ├── pdf/             # PDF 文本提取与句子切分
+│   ├── tts/             # Edge / sherpa-onnx 语音合成与离线语音包
+│   ├── system/          # 平台能力、备份、更新、AI 翻译与精读
 │   ├── dict/            # 内置只读词典
+│   ├── tools/           # aling-go tool / install-cli 命令行
+│   ├── proc/            # 子进程管理
 │   └── store/           # schema.sql、queries/、sqlc 生成代码
 ├── cmd/                 # 文章下载、词典构建等 CLI
+├── scripts/             # 转录基准等辅助脚本
 ├── frontend/src/        # pages · components · stores · api/bridge.ts · lib
-├── sidecar/             # Whisper.cpp / FFmpeg 构建脚本
+├── sidecar/             # Whisper.cpp / FFmpeg / yt-dlp 构建脚本
 └── build/               # 平台构建配置与图标
 ```
 
