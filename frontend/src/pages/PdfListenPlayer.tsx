@@ -107,8 +107,6 @@ export default function PdfListenPlayer() {
   // 卸载时复位，避免从听力页跳走后 mini 条被永久隐藏
   useEffect(() => () => setListening(false), [setListening])
   const [aiTarget, setAiTarget] = useState<ArticleAIPanelTarget | null>(null)
-  // 阅读阶段点击的句子（全局句下标），用于高亮和定位
-  const [selectedSentence, setSelectedSentence] = useState<number | null>(null)
   const [listenLoop, setListenLoop] = useState(false)
 
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -242,7 +240,6 @@ export default function PdfListenPlayer() {
         }
         readerRef.current = data
         setReader(data)
-        setSelectedSentence(null)
         const lastSentence = loadResult?.document?.lastSentence ?? 0
         setResumeIndex(findParagraphIndex(data.paragraphs, lastSentence))
         progressIndexRef.current = lastSentence
@@ -368,18 +365,6 @@ export default function PdfListenPlayer() {
     }
   }
 
-  // 阅读阶段点击句子：记录阅读位置并交给精读助手
-  const handleSentenceClick = useCallback(
-    (sentence: PdfSentenceSpan) => {
-      const paragraphIndex = paragraphs.findIndex((p) => p.number === sentence.paragraph)
-      if (paragraphIndex >= 0) seek(paragraphIndex)
-      setSelectedSentence(sentence.index)
-      const paragraph = paragraphs[paragraphIndex]
-      setAiTarget({ text: sentence.text, context: paragraph?.text || sentence.text })
-    },
-    [paragraphs, seek],
-  )
-
   // 从当前朗读位置打开精读助手，给句子级提问一个明确入口
   const openCurrentAI = () => {
     const paragraph = paragraphs[player.index]
@@ -417,10 +402,7 @@ export default function PdfListenPlayer() {
     () => [...(status?.edgeVoices ?? []), ...(status?.localModels ?? [])],
     [status],
   )
-  // 阅读阶段优先高亮用户点选的句子，没有点选时跟随阅读位置
-  const displaySentenceIndex =
-    stage === 'read' && selectedSentence != null ? selectedSentence : globalSentenceIndex
-  const activePage = reader?.sentences[displaySentenceIndex]?.page ?? 0
+  const activePage = reader?.sentences[globalSentenceIndex]?.page ?? 0
   const engineLabel = ENGINE_LABELS[listener.engine] || '准备就绪'
 
   if (loading) {
@@ -613,8 +595,7 @@ export default function PdfListenPlayer() {
             scale={scale}
             sentences={sentencesByPage.get(pageNo) ?? []}
             items={reader.items}
-            activeSentenceIndex={displaySentenceIndex}
-            onSentenceClick={handleSentenceClick}
+            activeSentenceIndex={globalSentenceIndex}
           />
         ))}
       </div>
@@ -648,7 +629,7 @@ export default function PdfListenPlayer() {
       )}
 
       {stage === 'read' && (
-        <p className="pdf-listen-hint">+/- 缩放 · 点击页面上的句子查看 AI 精读</p>
+        <p className="pdf-listen-hint">+/- 缩放 · 点击顶部「AI 精读」分析当前句</p>
       )}
 
       <ArticleAIPanel

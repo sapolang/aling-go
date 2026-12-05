@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Util } from 'pdfjs-dist'
+import { TextLayer, Util } from 'pdfjs-dist'
 import type { PDFDocumentProxy, PDFPageProxy, PageViewport } from 'pdfjs-dist'
 import type { PdfSentencePart, PdfSentenceSpan, PdfTextItem, PdfTextRect } from '@/lib/pdfReader'
 
@@ -10,7 +10,6 @@ interface PdfPageViewProps {
   sentences: PdfSentenceSpan[]
   items: PdfTextItem[]
   activeSentenceIndex: number
-  onSentenceClick: (sentence: PdfSentenceSpan) => void
 }
 
 interface ScreenRect {
@@ -133,10 +132,11 @@ export function PdfPageView({
   sentences,
   items,
   activeSentenceIndex,
-  onSentenceClick,
 }: PdfPageViewProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
+  const textLayerRef = useRef<HTMLDivElement>(null)
+  const textLayerInstanceRef = useRef<TextLayer | null>(null)
   const [page, setPage] = useState<PDFPageProxy | null>(null)
   const [visible, setVisible] = useState(false)
   const [rendered, setRendered] = useState(false)
@@ -198,8 +198,8 @@ export function PdfPageView({
     void task.promise
       .then(async () => {
         if (cancelled) return
+        const content = await page.getTextContent()
         try {
-          const content = await page.getTextContent()
           const cjkItems: TextItemWithRect[] = []
           for (const item of content.items) {
             if (
@@ -215,6 +215,29 @@ export function PdfPageView({
         } catch (err) {
           console.error('PDF 中文重绘失败', err)
         }
+
+        // 透明文本层叠在 canvas 上，让文字可以像普通 PDF 一样拖选复制。
+        const layerContainer = textLayerRef.current
+        if (layerContainer) {
+          layerContainer.replaceChildren()
+          // TextLayer 以原始尺寸计算位置和字号，由这个变量统一缩放到当前 viewport。
+          layerContainer.style.setProperty('--total-scale-factor', String(scale))
+          try {
+            const layer = new TextLayer({
+              textContentSource: content,
+              container: layerContainer,
+              viewport,
+            })
+            await layer.render()
+            if (cancelled) {
+              layer.cancel()
+              return
+            }
+            textLayerInstanceRef.current = layer
+          } catch (err) {
+            console.error('PDF 文本层渲染失败', err)
+          }
+        }
         if (!cancelled) setRendered(true)
       })
       .catch((err: unknown) => {
@@ -225,6 +248,8 @@ export function PdfPageView({
     return () => {
       cancelled = true
       task.cancel()
+      textLayerInstanceRef.current?.cancel()
+      textLayerInstanceRef.current = null
     }
   }, [visible, scale, page])
 
@@ -250,8 +275,7 @@ export function PdfPageView({
               scale,
             )
             return rects.map((rect, rectIndex) => (
-              <button
-                type="button"
+              <div
                 key={`${sentence.index}-${rectIndex}`}
                 className={`pdf-page-highlight ${
                   sentence.index === activeSentenceIndex ? 'is-active' : ''
@@ -262,13 +286,12 @@ export function PdfPageView({
                   width: rect.width,
                   height: rect.height,
                 }}
-                title={`朗读第 ${sentence.paragraph} 段的这一句`}
-                onClick={() => onSentenceClick(sentence)}
               />
             ))
           })}
         </div>
       )}
+      <div ref={textLayerRef} className="pdf-page-text-layer" />
       <span className="pdf-page-number">{pageNumber}</span>
     </div>
   )
