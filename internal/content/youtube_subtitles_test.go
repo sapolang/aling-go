@@ -297,3 +297,38 @@ func TestWarmAudioRejectsUnsupportedPlatform(t *testing.T) {
 		t.Fatalf("不支持的平台应返回错误: %+v", res)
 	}
 }
+
+func TestPickSubtitleFileReturnsLanguage(t *testing.T) {
+	files := []string{
+		filepath.Join(t.TempDir(), "id.zh-Hant.vtt"),
+		filepath.Join(t.TempDir(), "id.zh-Hans.vtt"),
+	}
+	path, lang := pickSubtitleFile(files)
+	if filepath.Base(path) != "id.zh-Hans.vtt" || lang != "zh-Hans" {
+		t.Fatalf("pick = %q, %q; want zh-Hans", path, lang)
+	}
+
+	files = []string{
+		filepath.Join(t.TempDir(), "id.zh-Hant.vtt"),
+	}
+	path, lang = pickSubtitleFile(files)
+	if filepath.Base(path) != "id.zh-Hant.vtt" || lang != "zh-Hant" {
+		t.Fatalf("pick = %q, %q; want zh-Hant", path, lang)
+	}
+}
+
+func TestNormalizeSubtitleCues(t *testing.T) {
+	cues := []SubtitleCue{
+		{Start: 0, End: 1, Text: "繁體中文"},
+		{Start: 1, End: 2, Text: "Hello world"},
+	}
+	got := normalizeSubtitleCues(cues, "zh-Hant")
+	if got[0].Text != "繁体中文" || got[1].Text != "Hello world" {
+		t.Fatalf("zh-Hant cues = %+v", got)
+	}
+
+	ja := normalizeSubtitleCues([]SubtitleCue{{Text: "日本語の字幕です"}}, "ja")
+	if ja[0].Text != "日本語の字幕です" {
+		t.Fatalf("ja cue = %+v", ja)
+	}
+}

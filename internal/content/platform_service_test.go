@@ -65,3 +65,19 @@ func TestTranscribeBySourceReusesCache(t *testing.T) {
 		t.Fatalf("不支持的平台应返回错误, got %+v", bad)
 	}
 }
+
+func TestCachedPlatformSubtitlesConvertLegacyChinese(t *testing.T) {
+	s := &PlatformService{dataDir: t.TempDir()}
+	id := "video:dQw4w9WgXcQ"
+	writeSubtitleCache(t, s, platformYouTube, id, []SubtitleCue{{Start: 0, End: 1, Text: "繁體中文"}})
+
+	got := s.subtitlesByPlatform(platformYouTube, id)
+	if !got.OK || len(got.Cues) != 1 || got.Cues[0].Text != "繁体中文" {
+		t.Fatalf("subtitlesByPlatform = %+v", got)
+	}
+
+	tr := s.TranscribeBySource("youtube", "dQw4w9WgXcQ", false)
+	if !tr.OK || len(tr.Cues) != 1 || tr.Cues[0].Text != "繁体中文" {
+		t.Fatalf("TranscribeBySource = %+v", tr)
+	}
+}
