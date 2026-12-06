@@ -59,6 +59,7 @@ import type {
   WebArticleRun,
   WebArticleSentence,
   WebArticleSaveResult,
+  SubtitleTranslateResult,
 } from '../../bindings/aling-go/internal/content/models'
 import type {
   AIChatMessage,
@@ -235,6 +236,8 @@ export interface ElectronAPI {
   extendedStats: () => Promise<ExtendedStats>
 
   whisperTranscribe: (filePath: string) => Promise<SubtitleItem[]>
+  /** 整份字幕翻译成中文，结果里带回双语字幕 */
+  translateSubtitles: (filePath: string) => Promise<SubtitleTranslateResult>
   /** 带播放头位置的分段转录：优先识别播放头附近窗口 */
   whisperTranscribeAt: (filePath: string, playPosition: number) => Promise<SubtitleItem[]>
   /** 显式覆盖：忽略窗口缓存重新转录 */

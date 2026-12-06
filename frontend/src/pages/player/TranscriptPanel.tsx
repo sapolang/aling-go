@@ -42,6 +42,8 @@ interface TranscriptPanelProps {
   onCancelHover: () => void
   onImportSrt: () => void
   onTranscribe: () => void
+  onTranslateAll: () => void
+  translating: boolean
   onExport: () => void
   onRetranscribe: () => void
   onTogglePause: () => void
@@ -78,6 +80,8 @@ export default function TranscriptPanel({
   onCancelHover,
   onImportSrt,
   onTranscribe,
+  onTranslateAll,
+  translating,
   onExport,
   onRetranscribe,
   onTogglePause,
@@ -362,6 +366,22 @@ export default function TranscriptPanel({
                   <div className="pp-menu-section">
                     <button
                       className="pp-menu-item"
+                      disabled={translating}
+                      onClick={() => {
+                        setShowSubMenu(false)
+                        onTranslateAll()
+                      }}
+                      title="用 AI 把整份字幕翻译成中文，点「中」即可查看"
+                    >
+                      {translating ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Captions className="h-3.5 w-3.5" />
+                      )}
+                      {translating ? '翻译中...' : '翻译全部字幕'}
+                    </button>
+                    <button
+                      className="pp-menu-item"
                       onClick={() => {
                         setShowSubMenu(false)
                         onTranscribe()
@@ -395,7 +415,9 @@ export default function TranscriptPanel({
         </div>
       </div>
       {noTranslation && (
-        <div className="pp-transcript-notice">当前字幕无翻译，可点句后使用「翻译 / 详解」</div>
+        <div className="pp-transcript-notice">
+          当前字幕无中文，可在字幕操作菜单点「翻译全部字幕」，或点句后使用「翻译 / 详解」
+        </div>
       )}
       <SubtitleList
         ref={listRef}

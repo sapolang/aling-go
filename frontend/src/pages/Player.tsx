@@ -89,6 +89,7 @@ export default function PlayerPage() {
   const [showShortcutHelp, setShowShortcutHelp] = useState(false)
   const [subtitleMenuOpen, setSubtitleMenuOpen] = useState(false)
   const [partLoading, setPartLoading] = useState(false)
+  const [translating, setTranslating] = useState(false)
   // 右栏字幕面板默认收起，让舞台铺满；
   // 用户手动切换后以手动选择为准，切换素材时自动失效、回到默认规则
   const [transcriptChoice, setTranscriptChoice] = useState<{
@@ -499,6 +500,33 @@ export default function PlayerPage() {
     })
   }
 
+  // 整份字幕翻译成中文：结果里带回双语字幕，直接 setSubtitles 刷新显示。
+  const translateAll = async () => {
+    const cacheKey = historyKeyState || filePath
+    if (!cacheKey || subtitles.length === 0) return
+    if (translating) return
+    const cfg = await window.api.aiGetConfig()
+    if (!cfg.hasKey) {
+      showToast('请先在「设置 → 语音与 AI」中填写 API Key', 'warning')
+      navigate('/settings/capability')
+      return
+    }
+    setTranslating(true)
+    showToast('正在翻译全部字幕，请稍候...', 'info')
+    try {
+      const res = await window.api.translateSubtitles(cacheKey)
+      if (!res.ok && res.error) showToast(res.error, 'error')
+      else if (res.items?.length) {
+        usePlayerStore.getState().setSubtitles(res.items)
+        showToast(`字幕翻译完成（${res.count - res.skipped} 句）`, 'success')
+      }
+    } catch {
+      showToast('字幕翻译失败，请检查 AI 配置后重试', 'error')
+    } finally {
+      setTranslating(false)
+    }
+  }
+
   const toggleTranscriptionPause = () => {
     const paused = usePlayerStore.getState().transcriptionPaused
     const key = filePath || ''
@@ -722,6 +750,8 @@ export default function PlayerPage() {
                 }}
                 onImportSrt={() => void handleLoadSrt()}
                 onTranscribe={transcribe}
+                onTranslateAll={() => void translateAll()}
+                translating={translating}
                 onExport={() => void exportSubtitles()}
                 onRetranscribe={() => transcribe(true)}
                 onTogglePause={toggleTranscriptionPause}
