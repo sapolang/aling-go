@@ -1418,6 +1418,13 @@
   backdrop-filter: blur(8px);
 }
 
+/* 译文与播放器双语字幕一致：同字体、同字号、同颜色，只另起一行 */
+.pp-listen-caption-zh,
+.pp-cue-zh {
+  display: block;
+  margin-top: 2px;
+}
+
 .pp-transcript-hint {
   padding: 6px 16px 4px;
   font-size: 10px;

@@ -388,6 +388,8 @@ export interface ElectronAPI {
   aiGetConfig: () => Promise<AIConfigView>
   aiSetConfig: (cfg: AIConfig) => Promise<ActionResult>
   aiTest: () => Promise<AITestResult>
+  /** 批量把英文句子翻译成中文，返回与输入等长、顺序对应的译文 */
+  aiTranslateBatch: (texts: string[]) => Promise<string[]>
   aiTranslateStream: (text: string, context: string, reqId: string) => Promise<AIStreamResult>
   aiExplain: (text: string, context: string) => Promise<AIExplainResult>
   aiChatStream: (req: AIChatRequest, reqId: string) => Promise<AIStreamResult>
