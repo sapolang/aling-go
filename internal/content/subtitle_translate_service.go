@@ -17,12 +17,13 @@ type batchTranslator interface {
 // 每句变成 "原文\n译文"，与前端「全部 / 仅英文 / 仅中文」的按行过滤保持一致。
 // 翻译逐批进行，每批完成即写回字幕缓存，中断后重开媒体仍能看到已翻译部分。
 type SubtitleTranslateService struct {
-	library *LibraryService
-	ai      batchTranslator
+	library  *LibraryService
+	platform *PlatformService
+	ai       batchTranslator
 }
 
-func NewSubtitleTranslateService(library *LibraryService, ai *system.AIService) *SubtitleTranslateService {
-	return &SubtitleTranslateService{library: library, ai: ai}
+func NewSubtitleTranslateService(library *LibraryService, platform *PlatformService, ai *system.AIService) *SubtitleTranslateService {
+	return &SubtitleTranslateService{library: library, platform: platform, ai: ai}
 }
 
 // SubtitleTranslateResult 整份翻译的结果。Items 为翻译后的双语字幕，
@@ -46,14 +47,22 @@ func subtitleHasCJK(text string) bool {
 	return false
 }
 
-// TranslateSubtitles 翻译指定媒体的整份字幕。只对尚无中文的行翻译；
-// 已是双语或纯中文的行原样保留。结果写回字幕缓存并返回前端。
+// TranslateSubtitles 翻译前端当前显示的字幕。只对尚无中文的行翻译；
+// 已是双语或纯中文的行原样保留。译文按来源写回缓存并返回前端：
+// 本地文件与导入 SRT 走 LibraryService 缓存，平台视频走平台字幕缓存，
+// 保证重开媒体时读到的仍是同一份字幕。
 // 错误只写进 result.Error（不 reject），并带上已翻译的部分，前端据此刷新。
-func (s *SubtitleTranslateService) TranslateSubtitles(filePath string) SubtitleTranslateResult {
-	subs := s.library.GetCachedSubtitles(filePath)
-	if len(subs) == 0 {
+func (s *SubtitleTranslateService) TranslateSubtitles(sourceKind, sourceKey string, items []SubtitleItem) SubtitleTranslateResult {
+	if len(items) == 0 {
 		return SubtitleTranslateResult{Error: "没有可翻译的字幕"}
 	}
+	save := s.persistTarget(sourceKind, sourceKey)
+	if save == nil {
+		return SubtitleTranslateResult{Error: "无法确定字幕缓存位置"}
+	}
+
+	subs := make([]SubtitleItem, len(items))
+	copy(subs, items)
 
 	// 收集需要翻译的下标与原文；已有中文的跳过
 	type job struct {
@@ -99,8 +108,37 @@ func (s *SubtitleTranslateService) TranslateSubtitles(filePath string) SubtitleT
 		for k, j := range jobs[start:end] {
 			subs[j.idx].Text = j.text + "\n" + strings.TrimSpace(translated[k])
 		}
-		s.library.CacheSubtitles(filePath, subs)
+		save(subs)
 	}
 	res.Items = subs
 	return res
+}
+
+// persistTarget 返回与播放来源一致的缓存写入函数。
+// 平台视频的字幕在平台缓存里，本地文件与导入 SRT 在 LibraryService 缓存里；
+// 按文件路径查平台字幕会落空，所以这里必须区分来源。
+func (s *SubtitleTranslateService) persistTarget(sourceKind, sourceKey string) func([]SubtitleItem) {
+	if s.platform != nil {
+		switch strings.ToLower(strings.TrimSpace(sourceKind)) {
+		case "youtube", "bilibili":
+			kind, id, err := normalizePlatformSource(sourceKind, sourceKey)
+			if err == nil {
+				return func(items []SubtitleItem) {
+					s.platform.cacheSubtitleCues(kind, id, cuesFromSubtitleItems(items))
+				}
+			}
+		}
+	}
+	if sourceKey != "" && s.library != nil {
+		return func(items []SubtitleItem) { s.library.CacheSubtitles(sourceKey, items) }
+	}
+	return nil
+}
+
+func cuesFromSubtitleItems(items []SubtitleItem) []SubtitleCue {
+	cues := make([]SubtitleCue, len(items))
+	for i, item := range items {
+		cues[i] = SubtitleCue{Start: item.StartTime, End: item.EndTime, Text: item.Text}
+	}
+	return cues
 }

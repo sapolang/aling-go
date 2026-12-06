@@ -50,6 +50,8 @@ interface SubtitleListProps {
   transcribing: boolean
   transcribingLabel: string
   transcriptionProgress: number
+  /** 整份字幕翻译进行中：空状态展示翻译进度而不是通用提示 */
+  translating: boolean
   /** 阶段与指标摘要，在空状态进度条下方显示 */
   transcriptionDetail?: string
   /** 显示模式过滤后没有可显示内容时，恢复为「全部」 */
@@ -171,6 +173,7 @@ const SubtitleList = forwardRef<SubtitleListHandle, SubtitleListProps>(function 
     transcribing,
     transcribingLabel,
     transcriptionProgress,
+    translating,
     transcriptionDetail,
     onShowAllSubtitles,
     renderText,
@@ -272,6 +275,15 @@ const SubtitleList = forwardRef<SubtitleListHandle, SubtitleListProps>(function 
                     <button className="pp-mini-btn is-accent" onClick={onTranscribe}>
                       <Loader2 /> 转录字幕
                     </button>
+                  </div>
+                </>
+              ) : translating ? (
+                <>
+                  <p>正在翻译字幕，完成后会自动显示中文。</p>
+                  <div className="pp-transcript-empty-actions">
+                    <span className="pp-mini-btn">
+                      <Loader2 className="animate-spin" /> 翻译中
+                    </span>
                   </div>
                 </>
               ) : (

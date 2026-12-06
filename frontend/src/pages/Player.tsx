@@ -22,6 +22,7 @@ import {
   FileAudio,
   FileVideo,
   Keyboard,
+  Loader2,
   Subtitles,
 } from 'lucide-react'
 import VideoStage from './player/VideoStage'
@@ -39,6 +40,7 @@ import { usePlaybackShortcuts } from './player/usePlaybackShortcuts'
 import { useAIPanel } from './player/useAIPanel'
 import { useFavoriteDialog } from './player/useFavoriteDialog'
 import { exportSubtitles, findNextEpisode, startTranscription } from './player/mediaOps'
+import { startSubtitleTranslation, switchSubtitleMode } from './player/subtitleTranslation'
 import {
   ROUTE_LABELS,
   SUBTITLE_MODE_LABELS,
@@ -81,6 +83,7 @@ export default function PlayerPage() {
   const subtitles = usePlayerStore((s) => s.subtitles)
   const subtitleDisplayMode = usePlayerStore((s) => s.subtitleDisplayMode)
   const transcribing = usePlayerStore((s) => s.transcribing)
+  const translating = usePlayerStore((s) => s.subtitleTranslating)
   const transcriptionProgress = usePlayerStore((s) => s.transcriptionProgress)
   const transcriptionMetrics = usePlayerStore((s) => s.transcriptionMetrics)
   const transcriptionPaused = usePlayerStore((s) => s.transcriptionPaused)
@@ -89,7 +92,6 @@ export default function PlayerPage() {
   const [showShortcutHelp, setShowShortcutHelp] = useState(false)
   const [subtitleMenuOpen, setSubtitleMenuOpen] = useState(false)
   const [partLoading, setPartLoading] = useState(false)
-  const [translating, setTranslating] = useState(false)
   // 右栏字幕面板默认收起，让舞台铺满；
   // 用户手动切换后以手动选择为准，切换素材时自动失效、回到默认规则
   const [transcriptChoice, setTranscriptChoice] = useState<{
@@ -500,31 +502,11 @@ export default function PlayerPage() {
     })
   }
 
-  // 整份字幕翻译成中文：结果里带回双语字幕，直接 setSubtitles 刷新显示。
-  const translateAll = async () => {
-    const cacheKey = historyKeyState || filePath
-    if (!cacheKey || subtitles.length === 0) return
-    if (translating) return
-    const cfg = await window.api.aiGetConfig()
-    if (!cfg.hasKey) {
-      showToast('请先在「设置 → 语音与 AI」中填写 API Key', 'warning')
-      navigate('/settings/capability')
-      return
-    }
-    setTranslating(true)
-    showToast('正在翻译全部字幕，请稍候...', 'info')
-    try {
-      const res = await window.api.translateSubtitles(cacheKey)
-      if (!res.ok && res.error) showToast(res.error, 'error')
-      else if (res.items?.length) {
-        usePlayerStore.getState().setSubtitles(res.items)
-        showToast(`字幕翻译完成（${res.count - res.skipped} 句）`, 'success')
-      }
-    } catch (err) {
-      showToast(`字幕翻译失败：${err instanceof Error ? err.message : String(err)}`, 'error')
-    } finally {
-      setTranslating(false)
-    }
+  // 整份字幕翻译成中文：配置预检、请求身份守卫与部分结果应用统一放在 subtitleTranslation。
+  const translateAll = () => {
+    void startSubtitleTranslation().then((result) => {
+      if (result === 'no-key') navigate('/settings/capability')
+    })
   }
 
   const toggleTranscriptionPause = () => {
@@ -611,7 +593,7 @@ export default function PlayerPage() {
                 <button
                   type="button"
                   className="pp-ghost-btn"
-                  title="字幕显示"
+                  title={translating ? '字幕显示（正在翻译）' : '字幕显示'}
                   aria-haspopup="menu"
                   aria-expanded={subtitleMenuOpen}
                   onClick={(e) => {
@@ -619,7 +601,7 @@ export default function PlayerPage() {
                     setSubtitleMenuOpen((open) => !open)
                   }}
                 >
-                  <Captions />
+                  {translating ? <Loader2 className="animate-spin" /> : <Captions />}
                   <span>字幕 · {SUBTITLE_MODE_LABELS[subtitleDisplayMode]}</span>
                 </button>
                 {subtitleMenuOpen && (
@@ -637,20 +619,11 @@ export default function PlayerPage() {
                         aria-checked={subtitleDisplayMode === mode}
                         className="pp-menu-item"
                         onClick={() => {
-                          usePlayerStore.getState().setSubtitleDisplayMode(mode)
                           setSubtitleMenuOpen(false)
-                          // 选「中」但字幕还没有中文时，自动触发整份翻译；翻译中或有中文则不重复触发
-                          const hasChinese = subtitles.some(
-                            (s) => filterSubtitleText(s.text, 'zh').length > 0,
-                          )
-                          if (
-                            mode === 'zh' &&
-                            subtitles.length > 0 &&
-                            !hasChinese &&
-                            !translating
-                          ) {
-                            void translateAll()
-                          }
+                          // 选「中」但仍有未翻译句时自动补翻；未配置 Key 时不切模式
+                          void switchSubtitleMode(mode).then((result) => {
+                            if (result === 'no-key') navigate('/settings/capability')
+                          })
                         }}
                       >
                         <span className="flex w-4 justify-center">

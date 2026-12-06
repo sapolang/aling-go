@@ -118,17 +118,19 @@ export default function TranscriptPanel({
     [subtitles, displayMode],
   )
 
-  // 字幕是否已有中文行：点「中」时据此决定是否自动触发整份翻译
-  const hasChinese = useMemo(
-    () => subtitles.some((s) => filterSubtitleText(s.text, 'zh')),
+  // 还没有中文行的句数：部分缺译时也应该提示并允许补翻
+  const missingChinese = useMemo(
+    () =>
+      subtitles.filter(
+        (s) =>
+          filterSubtitleText(s.text, 'en').length > 0 &&
+          filterSubtitleText(s.text, 'zh').length === 0,
+      ).length,
     [subtitles],
   )
 
-  // 「全部」与「仅英文」结果相同，说明这份字幕没有翻译行，给个提示避免误以为功能失灵
-  const noTranslation = useMemo(
-    () => displayMode === 'all' && subtitles.length > 0 && !hasChinese,
-    [displayMode, subtitles.length, hasChinese],
-  )
+  // 「全部」模式下仍有缺译句时提示，避免误以为翻译功能失灵
+  const noTranslation = displayMode === 'all' && missingChinese > 0
 
   // 当前循环区间覆盖的字幕行，用于在列表中持续高亮
   const loopRange = useMemo(() => {
@@ -267,6 +269,12 @@ export default function TranscriptPanel({
               )}
             </span>
           )}
+          {translating && (
+            <span className="pp-transcribing-chip" role="status">
+              <Loader2 className="h-3 w-3 animate-spin" />
+              <span className="pp-transcribing-text">翻译字幕中</span>
+            </span>
+          )}
         </div>
         <div className="pp-transcript-tools">
           {!autoFollow && (
@@ -349,12 +357,16 @@ export default function TranscriptPanel({
                   <div className="pp-menu-section">
                     <button
                       className="pp-menu-item"
-                      disabled={translating}
+                      disabled={translating || transcribing}
                       onClick={() => {
                         setShowSubMenu(false)
                         onTranslateAll()
                       }}
-                      title="用 AI 把整份字幕翻译成中文，点「中」即可查看"
+                      title={
+                        transcribing
+                          ? '正在转录字幕，请完成后再翻译'
+                          : '用 AI 把整份字幕翻译成中文，点「中」即可查看'
+                      }
                     >
                       {translating ? (
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -397,11 +409,15 @@ export default function TranscriptPanel({
           </div>
         </div>
       </div>
-      {noTranslation && (
-        <div className="pp-transcript-notice">
-          当前字幕无中文，可在字幕操作菜单点「翻译全部字幕」，或点句后使用「翻译 / 详解」
+      {noTranslation || (displayMode === 'zh' && missingChinese > 0) ? (
+        <div className="pp-transcript-notice" role="status">
+          {translating
+            ? '正在翻译字幕，完成后会自动显示中文。'
+            : displayMode === 'zh'
+              ? `当前还有 ${missingChinese} 句没有中文，可在字幕操作菜单点「翻译全部字幕」。`
+              : `当前字幕还有 ${missingChinese} 句没有中文，可点「翻译全部字幕」补全。`}
         </div>
-      )}
+      ) : null}
       <SubtitleList
         ref={listRef}
         subtitles={subtitles}
@@ -423,6 +439,7 @@ export default function TranscriptPanel({
         transcribing={transcribing}
         transcribingLabel={transcribingLabel}
         transcriptionProgress={transcriptionProgress}
+        translating={translating}
         transcriptionDetail={
           transcriptionMetrics
             ? [

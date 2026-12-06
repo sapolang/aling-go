@@ -1,7 +1,10 @@
 package content
 
 import (
+	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -60,11 +63,10 @@ func TestTranslateSubtitlesBilingualAndScoped(t *testing.T) {
 		{ID: 4, StartTime: 3, EndTime: 4, Text: "Nice day\n美好的一天"},
 		{ID: 5, StartTime: 4, EndTime: 5, Text: "   "},
 	}
-	lib.CacheSubtitles(file, subs)
 
 	fake := &fakeBatchTranslator{}
-	svc := &SubtitleTranslateService{library: lib, ai: fake}
-	res := svc.TranslateSubtitles(file)
+	svc := &SubtitleTranslateService{library: lib, platform: &PlatformService{dataDir: dir}, ai: fake}
+	res := svc.TranslateSubtitles("html5", file, subs)
 	if !res.OK || res.Error != "" {
 		t.Fatalf("TranslateSubtitles: %+v", res)
 	}
@@ -103,11 +105,10 @@ func TestTranslateSubtitlesBatchesAndCache(t *testing.T) {
 	for i := range subs {
 		subs[i] = SubtitleItem{ID: i + 1, Text: "English " + string(rune('A'+i))}
 	}
-	lib.CacheSubtitles(file, subs)
 
 	fake := &fakeBatchTranslator{}
-	svc := &SubtitleTranslateService{library: lib, ai: fake}
-	if res := svc.TranslateSubtitles(file); !res.OK {
+	svc := &SubtitleTranslateService{library: lib, platform: &PlatformService{dataDir: dir}, ai: fake}
+	if res := svc.TranslateSubtitles("html5", file, subs); !res.OK {
 		t.Fatalf("TranslateSubtitles: %+v", res)
 	}
 	if len(fake.calls) != 2 {
@@ -123,8 +124,8 @@ func TestTranslateSubtitlesBatchesAndCache(t *testing.T) {
 
 	// 第二次调用：全部已含中文，不再请求 AI
 	fake2 := &fakeBatchTranslator{}
-	svc2 := &SubtitleTranslateService{library: lib, ai: fake2}
-	res := svc2.TranslateSubtitles(file)
+	svc2 := &SubtitleTranslateService{library: lib, platform: &PlatformService{dataDir: dir}, ai: fake2}
+	res := svc2.TranslateSubtitles("html5", file, got)
 	if !res.OK {
 		t.Fatalf("second TranslateSubtitles: %+v", res)
 	}
@@ -139,8 +140,8 @@ func TestTranslateSubtitlesBatchesAndCache(t *testing.T) {
 func TestTranslateSubtitlesNoSubtitles(t *testing.T) {
 	dir := t.TempDir()
 	lib := NewLibraryService(nil, dir)
-	svc := &SubtitleTranslateService{library: lib, ai: &fakeBatchTranslator{}}
-	res := svc.TranslateSubtitles("/media/none.mp3")
+	svc := &SubtitleTranslateService{library: lib, platform: &PlatformService{dataDir: dir}, ai: &fakeBatchTranslator{}}
+	res := svc.TranslateSubtitles("html5", "/media/none.mp3", nil)
 	if res.OK || res.Error == "" {
 		t.Fatalf("expected error for empty subtitles, got %+v", res)
 	}
@@ -150,15 +151,142 @@ func TestTranslateSubtitlesError(t *testing.T) {
 	dir := t.TempDir()
 	lib := NewLibraryService(nil, dir)
 	file := "/media/err.mp3"
-	lib.CacheSubtitles(file, []SubtitleItem{{ID: 1, Text: "Hello"}})
 	fake := &fakeBatchTranslator{err: errors.New("api down")}
-	svc := &SubtitleTranslateService{library: lib, ai: fake}
-	res := svc.TranslateSubtitles(file)
+	svc := &SubtitleTranslateService{library: lib, platform: &PlatformService{dataDir: dir}, ai: fake}
+	items := []SubtitleItem{{ID: 1, Text: "Hello"}}
+	res := svc.TranslateSubtitles("html5", file, items)
 	if res.OK || res.Error == "" {
 		t.Fatalf("expected error from translator, got %+v", res)
 	}
 	// 失败也要带回原始字幕，供前端恢复显示
 	if len(res.Items) != 1 || res.Items[0].Text != "Hello" {
 		t.Fatalf("items on error = %+v, want original subtitle", res.Items)
+	}
+}
+
+// failSecondBatchTranslator 第一批成功、第二批失败，用于验证部分结果会写回缓存。
+type failSecondBatchTranslator struct{ calls int }
+
+func (f *failSecondBatchTranslator) TranslateBatch(texts []string) ([]string, error) {
+	f.calls++
+	if f.calls == 2 {
+		return nil, errors.New("second batch failed")
+	}
+	out := make([]string, len(texts))
+	for i := range texts {
+		out[i] = "译:" + texts[i]
+	}
+	return out, nil
+}
+
+func TestTranslateSubtitlesKeepsPartialBatchOnError(t *testing.T) {
+	dir := t.TempDir()
+	lib := NewLibraryService(nil, dir)
+	file := "/media/partial.mp3"
+	items := make([]SubtitleItem, 31)
+	for i := range items {
+		items[i] = SubtitleItem{ID: i + 1, Text: "English " + string(rune('A'+i))}
+	}
+
+	svc := &SubtitleTranslateService{
+		library:  lib,
+		platform: &PlatformService{dataDir: dir},
+		ai:       &failSecondBatchTranslator{},
+	}
+	res := svc.TranslateSubtitles("html5", file, items)
+	if res.OK || res.Error == "" {
+		t.Fatalf("expected error, got %+v", res)
+	}
+	// 返回给前端的内容要包含第一批译文
+	if !strings.Contains(res.Items[0].Text, "\n译:") {
+		t.Fatalf("first batch missing from result: %q", res.Items[0].Text)
+	}
+	if strings.Contains(res.Items[30].Text, "\n译:") {
+		t.Fatalf("second batch should stay untranslated: %q", res.Items[30].Text)
+	}
+	// 已完成的批次必须已经落盘，重开媒体能恢复
+	cached := lib.GetCachedSubtitles(file)
+	if !strings.Contains(cached[0].Text, "\n译:") {
+		t.Fatalf("first batch not persisted: %q", cached[0].Text)
+	}
+	if strings.Contains(cached[30].Text, "\n译:") {
+		t.Fatalf("failed batch should not be persisted: %q", cached[30].Text)
+	}
+}
+
+// 在线视频的字幕缓存在平台命名空间下，整份翻译必须写回同一份缓存，
+// 否则重开视频读到的仍是未翻译字幕。
+func TestTranslateSubtitlesPlatformCache(t *testing.T) {
+	dir := t.TempDir()
+	lib := NewLibraryService(nil, dir)
+	platform := &PlatformService{dataDir: dir}
+
+	const sourceKind = "youtube"
+	const sourceKey = "yt:abc12345678"
+	kind, id, err := normalizePlatformSource(sourceKind, sourceKey)
+	if err != nil {
+		t.Fatalf("normalizePlatformSource: %v", err)
+	}
+	items := []SubtitleItem{
+		{ID: 0, StartTime: 0, EndTime: 1, Text: "Hello"},
+		{ID: 1, StartTime: 1, EndTime: 2, Text: "你好"},
+	}
+
+	fake := &fakeBatchTranslator{}
+	svc := &SubtitleTranslateService{library: lib, platform: platform, ai: fake}
+	res := svc.TranslateSubtitles(sourceKind, sourceKey, items)
+	if !res.OK || res.Error != "" {
+		t.Fatalf("TranslateSubtitles: %+v", res)
+	}
+	if res.Count != 2 || res.Skipped != 1 {
+		t.Fatalf("result = %+v, want Count=2 Skipped=1", res)
+	}
+	if len(fake.calls) != 1 || len(fake.calls[0]) != 1 || fake.calls[0][0] != "Hello" {
+		t.Fatalf("batch calls = %v, want [Hello]", fake.calls)
+	}
+
+	// 译文写回平台缓存，重新打开视频仍能读到中文
+	gotRaw, err := os.ReadFile(platform.platformSubtitleCachePath(kind, id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []SubtitleCue
+	if err := json.Unmarshal(gotRaw, &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].Text != "Hello\n译:Hello" {
+		t.Fatalf("platform cache = %+v, want translated bilingual cue", got)
+	}
+	if got[1].Text != "你好" {
+		t.Errorf("Chinese cue changed: %q", got[1].Text)
+	}
+}
+
+// 播客在线音频的播放路径就是 audio_url，字幕缓存也按这个键保存；
+// 翻译必须写回同一个文件，重开节目才能看到译文。
+func TestTranslateSubtitlesPodcastAudioURL(t *testing.T) {
+	dir := t.TempDir()
+	lib := NewLibraryService(nil, dir)
+	const audioURL = "https://example.com/episode.mp3"
+	items := []SubtitleItem{{ID: 1, StartTime: 0, EndTime: 1, Text: "Hello"}}
+
+	fake := &fakeBatchTranslator{}
+	svc := &SubtitleTranslateService{library: lib, platform: &PlatformService{dataDir: dir}, ai: fake}
+	res := svc.TranslateSubtitles("html5", audioURL, items)
+	if !res.OK || res.Error != "" {
+		t.Fatalf("TranslateSubtitles: %+v", res)
+	}
+
+	cachePath := filepath.Join(dir, "subtitle-cache", md5Hash(audioURL)+".json")
+	gotRaw, err := os.ReadFile(cachePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []SubtitleItem
+	if err := json.Unmarshal(gotRaw, &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Text != "Hello\n译:Hello" {
+		t.Fatalf("podcast cache = %+v, want translated bilingual item", got)
 	}
 }

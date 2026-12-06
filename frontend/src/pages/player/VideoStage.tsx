@@ -75,7 +75,7 @@ function VideoSubtitleOverlay({ renderWords }: VideoSubtitleOverlayProps) {
 
   const overlayHeight = Math.max(dragHeight ?? bandHeight, sub && text ? contentHeight : 0)
 
-  // 隐藏模式／整个文件没有字幕时不渲染浮层（含遮罩），避免盖住视频自带字幕；
+  // 整个文件没有字幕时不渲染浮层（含遮罩），避免盖住视频自带字幕；
   // 有字幕时遮罩常驻，仅文字按句切换
   if (subtitles.length === 0) return null
 

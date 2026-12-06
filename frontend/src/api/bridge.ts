@@ -246,7 +246,8 @@ export function initBridge(): void {
       RecentUpdatePosition(filePath, position),
     cacheSubtitles: (filePath: string, subs: SubtitleItem[]) => CacheSubtitles(filePath, subs),
     getCachedSubtitles: (filePath: string) => GetCachedSubtitles(filePath),
-    translateSubtitles: (filePath: string) => TranslateSubtitles(filePath),
+    translateSubtitles: (sourceKind: string, sourceKey: string, subtitles: SubtitleItem[]) =>
+      TranslateSubtitles(sourceKind, sourceKey, subtitles),
 
     historyUpsert: (entry: HistoryUpsertInput) => HistoryUpsert(entry),
     historyUpdatePosition: (mediaKey: string, position: number, duration: number) =>

@@ -138,6 +138,8 @@ interface PlayerStore {
   loopEnd: number | null
   transcribing: boolean
   transcriptionProgress: number
+  /** 整份字幕翻译进行中：用于面板持续提示与防重复触发 */
+  subtitleTranslating: boolean
   /** 转录阶段文案，如「下载音频」「准备音频」「转录中」；存 store 便于快进重启时复用 */
   transcriptionLabel: string
   transcriptionMetrics: TranscriptionMetrics | null
@@ -184,6 +186,7 @@ interface PlayerStore {
   setCurrentSubtitleIndex: (index: number) => void
   setLoop: (start: number | null, end: number | null) => void
   setTranscribing: (v: boolean) => void
+  setSubtitleTranslating: (v: boolean) => void
   setTranscriptionProgress: (p: number) => void
   setTranscriptionLabel: (label: string) => void
   setTranscriptionMetrics: (m: TranscriptionMetrics | null) => void
@@ -229,6 +232,7 @@ export const usePlayerStore = create<PlayerStore>((set) => ({
   loopStart: null,
   loopEnd: null,
   transcribing: false,
+  subtitleTranslating: false,
   transcriptionProgress: 0,
   transcriptionLabel: '',
   transcriptionMetrics: null,
@@ -274,6 +278,7 @@ export const usePlayerStore = create<PlayerStore>((set) => ({
       currentSubtitleIndex: -1,
       loopStart: null,
       loopEnd: null,
+      subtitleTranslating: false,
       transcriptionLabel: '',
       transcriptionMetrics: null,
       transcriptionPaused: false,
@@ -312,6 +317,7 @@ export const usePlayerStore = create<PlayerStore>((set) => ({
   setCurrentSubtitleIndex: (currentSubtitleIndex) => set({ currentSubtitleIndex }),
   setLoop: (loopStart, loopEnd) => set({ loopStart, loopEnd }),
   setTranscribing: (transcribing) => set({ transcribing }),
+  setSubtitleTranslating: (subtitleTranslating) => set({ subtitleTranslating }),
   setTranscriptionProgress: (transcriptionProgress) => set({ transcriptionProgress }),
   setTranscriptionLabel: (transcriptionLabel) => set({ transcriptionLabel }),
   setTranscriptionMetrics: (transcriptionMetrics) => set({ transcriptionMetrics }),
@@ -338,6 +344,7 @@ export const usePlayerStore = create<PlayerStore>((set) => ({
       loopStart: null,
       loopEnd: null,
       transcribing: false,
+      subtitleTranslating: false,
       transcriptionProgress: 0,
       transcriptionLabel: '',
       transcriptionMetrics: null,

@@ -125,7 +125,7 @@ func registerServices(app *application.App, dataDir string, store *config.Store,
 	mediaSvc.SetRSSConverter(platformSvc.ConvertToRSS)
 	aiSvc := system.NewAIService(app, store)
 	// 整份字幕翻译复用 AI 服务与字幕缓存
-	subtitleTranslateSvc := content.NewSubtitleTranslateService(librarySvc, aiSvc)
+	subtitleTranslateSvc := content.NewSubtitleTranslateService(librarySvc, platformSvc, aiSvc)
 	services := []application.Service{
 		application.NewService(study.NewWordService(app)),
 		application.NewService(study.NewDictService(app)),
