@@ -1,5 +1,5 @@
 import { HashRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom'
-import { Suspense, lazy, useEffect, useState } from 'react'
+import { Suspense, lazy, useEffect } from 'react'
 import { Window } from '@wailsio/runtime'
 import { Layout } from '@/components/Layout'
 import { FeedbackHost } from '@/components/feedback'
@@ -31,30 +31,6 @@ function Loading() {
   )
 }
 
-// 等窗口尺寸稳定：连续 idleMs 毫秒没有 resize 事件（最多等 maxMs）
-function waitForResizeSettle(idleMs = 120, maxMs = 450): Promise<void> {
-  return new Promise((resolve) => {
-    let last = Date.now()
-    let settled = false
-    const finish = () => {
-      if (settled) return
-      settled = true
-      window.removeEventListener('resize', onResize)
-      clearInterval(poll)
-      clearTimeout(maxTimer)
-      resolve()
-    }
-    const onResize = () => {
-      last = Date.now()
-    }
-    const poll = setInterval(() => {
-      if (Date.now() - last >= idleMs) finish()
-    }, 30)
-    const maxTimer = setTimeout(finish, maxMs)
-    window.addEventListener('resize', onResize)
-  })
-}
-
 function AppContent() {
   const location = useLocation()
   const dark = useThemeStore((s) => s.dark)
@@ -63,7 +39,6 @@ function AppContent() {
   // 其他所有页面精确铺满屏幕 WorkArea。回到文件库也不缩回——大屏一旦进入就保持到
   // 应用退出，避免路由切换反复 resize 抖动。
   const isSmallRoute = location.pathname === '/' || location.pathname === '/home'
-  const [layoutSettled, setLayoutSettled] = useState(true)
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', dark)
@@ -72,7 +47,6 @@ function AppContent() {
   useEffect(() => {
     let cancelled = false
     if (!isSmallRoute) {
-      setLayoutSettled(false)
       ;(async () => {
         try {
           const [size, screen] = await Promise.all([
@@ -80,21 +54,20 @@ function AppContent() {
             // Window.GetScreen 绑定在具体窗口实例上，比 Screens.GetCurrent() 更稳
             Window.GetScreen(),
           ])
+          if (cancelled) return
           const wa = screen?.WorkArea
           if (wa) {
-            // 已经在 WorkArea 尺寸附近就跳过，避免路由切换重复 resize 抖动
+            // 已经在 WorkArea 尺寸附近就跳过，避免路由切换重复 resize
             const closeEnough =
               Math.abs(size.width - wa.Width) < 20 && Math.abs(size.height - wa.Height) < 20
             if (!closeEnough) {
               await Window.SetSize(wa.Width, wa.Height)
+              if (cancelled) return
               await Window.SetPosition(wa.X, wa.Y)
             }
           }
-          await waitForResizeSettle()
         } catch {
-          // 取屏或设置失败时直接展示，不阻塞路由切换
-        } finally {
-          if (!cancelled) setLayoutSettled(true)
+          // 取屏或设置失败时不影响页面展示
         }
       })()
     }
@@ -139,13 +112,6 @@ function AppContent() {
       <Suspense fallback={null}>
         <Player />
       </Suspense>
-
-      {/* 窗口尺寸稳定前的过渡遮罩（内容正常渲染，只是被盖住） */}
-      {!isSmallRoute && !layoutSettled && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-background text-muted-foreground">
-          正在打开...
-        </div>
-      )}
     </Layout>
   )
 }
