@@ -15,6 +15,7 @@ import {
 } from 'lucide-react'
 import CenterRings from './CenterRings'
 import TranscriptRow from './TranscriptRow'
+import { usePlayerStore } from '@/stores/playerStore'
 import '../pages/Player.css'
 
 const RATES = [0.8, 1, 1.2, 1.5]
@@ -28,6 +29,8 @@ interface ListeningStageProps {
   sentence: string
   /** 全文逐句文本，用于右侧字幕栏 */
   sentences: string[]
+  /** 逐句中文译文（与 sentences 等长，未翻的为空串），由听力翻译 hook 提供 */
+  translations?: string[]
   playing: boolean
   loading: boolean
   rate: number
@@ -56,6 +59,7 @@ export default function ListeningStage({
   index,
   sentence,
   sentences,
+  translations,
   playing,
   loading,
   rate,
@@ -70,6 +74,8 @@ export default function ListeningStage({
   onSelect,
   onToggleLoop,
 }: ListeningStageProps) {
+  // 与播放器共用字幕缩放设置，保持两个界面字幕字号一致
+  const fontScale = usePlayerStore((s) => s.subtitleFontScale)
   const [revealed, setRevealed] = useState(false)
   const [showTranscript, setShowTranscript] = useState(false)
   const [showMore, setShowMore] = useState(false)
@@ -101,6 +107,7 @@ export default function ListeningStage({
   }, [index, showTranscript])
 
   const progress = total > 0 ? ((index + 1) / total) * 100 : 0
+  const currentTranslation = translations?.[index]?.trim() ?? ''
 
   return (
     <div className="pp-root flex min-h-0 flex-1 flex-col">
@@ -143,6 +150,9 @@ export default function ListeningStage({
               {revealed && (
                 <div className="pp-listen-caption" aria-live="polite">
                   {sentence || '当前没有可播放的句子'}
+                  {currentTranslation && (
+                    <span className="pp-listen-caption-zh">{currentTranslation}</span>
+                  )}
                 </div>
               )}
 
@@ -320,23 +330,30 @@ export default function ListeningStage({
                       暂无字幕内容
                     </p>
                   ) : (
-                    sentences.map((text, i) => (
-                      <TranscriptRow
-                        key={i}
-                        label={String(i + 1)}
-                        isActive={i === index}
-                        isPast={i < index}
-                        dataSentenceIndex={i}
-                        onClick={() => onSelect(i)}
-                        onKeyDown={(e) => {
-                          if (e.key !== 'Enter' && e.key !== ' ') return
-                          e.preventDefault()
-                          onSelect(i)
-                        }}
-                      >
-                        {text}
-                      </TranscriptRow>
-                    ))
+                    sentences.map((text, i) => {
+                      const zh = translations?.[i]?.trim() ?? ''
+                      return (
+                        <TranscriptRow
+                          key={i}
+                          label={String(i + 1)}
+                          isActive={i === index}
+                          isPast={i < index}
+                          fontScale={fontScale}
+                          dataSentenceIndex={i}
+                          onClick={() => onSelect(i)}
+                          onKeyDown={(e) => {
+                            if (e.key !== 'Enter' && e.key !== ' ') return
+                            e.preventDefault()
+                            onSelect(i)
+                          }}
+                        >
+                          <>
+                            {text}
+                            {zh && <span className="pp-cue-zh">{zh}</span>}
+                          </>
+                        </TranscriptRow>
+                      )
+                    })
                   )}
                 </div>
               </div>

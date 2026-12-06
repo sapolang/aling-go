@@ -24,6 +24,7 @@ import WordHoverCard from '@/components/WordHoverCard'
 import WordLookupModal from '@/components/WordLookupModal'
 import ArticleAIPanel, { type ArticleAIPanelTarget } from '@/components/ArticleAIPanel'
 import ListeningStage from '@/components/ListeningStage'
+import { useListeningTranslation } from '@/hooks/useListeningTranslation'
 import { usePdfReadAloud, type ReadAloudParagraph } from '@/hooks/usePdfReadAloud'
 import { useTextWordHover } from '@/hooks/useTextWordHover'
 import { flattenSentences, firstSentenceOfParagraph, toSentenceParagraphs } from '@/lib/listenStage'
@@ -195,6 +196,13 @@ export default function WebArticleReader() {
     repeat: listenLoop,
     onIndexChange: handleListenIndex,
     onError: (message) => showToast(message, 'warning'),
+  })
+  // 听力阶段逐句翻译，复用 AI 批量翻译与缓存；阅读阶段不翻译
+  const translations = useListeningTranslation({
+    sentences: listenSentences.map((item) => item.text),
+    sourceKey: `${path || url}#listen`,
+    currentIndex: listener.index,
+    enabled: stage === 'listen',
   })
   const { index, sentenceIndex, seek } = player
 
@@ -492,6 +500,7 @@ export default function WebArticleReader() {
           index={listener.index}
           sentence={listenSentences[listener.index]?.text || ''}
           sentences={listenSentences.map((item) => item.text)}
+          translations={translations}
           playing={listener.playing}
           loading={listener.loading}
           rate={listener.rate}

@@ -1384,36 +1384,6 @@
   gap: 4px;
 }
 
-/* 字幕显示模式：从二级菜单提到面板头部一级入口 */
-.pp-mode-seg {
-  display: flex;
-  gap: 2px;
-  padding: 2px;
-  border-radius: 8px;
-  background: hsl(var(--muted) / 0.6);
-}
-
-.pp-mode-seg button {
-  min-width: 26px;
-  height: 21px;
-  padding: 0 5px;
-  border-radius: var(--pp-radius-xs);
-  font-size: var(--pp-text-2xs);
-  color: var(--pp-dim);
-  transition:
-    color 0.14s ease,
-    background 0.14s ease;
-}
-
-.pp-mode-seg button:hover {
-  color: var(--pp-ink);
-}
-
-.pp-mode-seg button.is-active {
-  color: var(--pp-accent-ink);
-  background: var(--pp-accent);
-}
-
 .pp-text-btn {
   height: 26px;
   padding: 0 9px;
@@ -1446,6 +1416,13 @@
   text-align: center;
   pointer-events: none;
   backdrop-filter: blur(8px);
+}
+
+/* 译文与播放器双语字幕一致：同字体、同字号、同颜色，只另起一行 */
+.pp-listen-caption-zh,
+.pp-cue-zh {
+  display: block;
+  margin-top: 2px;
 }
 
 .pp-transcript-hint {

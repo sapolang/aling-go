@@ -6,6 +6,7 @@ import { findCueIndexAt, formatClockTime as formatClock } from '@/lib/subtitles'
 import { showToast } from '@/components/feedback'
 import { showPlayerHud } from '@/components/PlayerHud'
 import { PLAYBACK_RATES, SUBTITLE_MODE_LABELS, SUBTITLE_MODES } from './constants'
+import { switchSubtitleMode } from './subtitleTranslation'
 
 /** 时间读写依赖原生媒体元素；YouTube 等无原生元素的来源由调用方回退到 store */
 export interface PlayerActionContext {
@@ -178,8 +179,10 @@ export function runPlayerAction(
     case 'subtitleMode': {
       const next =
         SUBTITLE_MODES[(SUBTITLE_MODES.indexOf(st.subtitleDisplayMode) + 1) % SUBTITLE_MODES.length]
-      st.setSubtitleDisplayMode(next)
-      showPlayerHud(`字幕显示：${SUBTITLE_MODE_LABELS[next]}`)
+      // 与顶部下拉共用同一入口：切到「仅中文」且缺少译文时自动触发翻译
+      void switchSubtitleMode(next).then((result) => {
+        if (result === 'ok') showPlayerHud(`字幕显示：${SUBTITLE_MODE_LABELS[next]}`)
+      })
       return true
     }
 

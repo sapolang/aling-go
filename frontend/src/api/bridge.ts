@@ -70,6 +70,11 @@ import {
 } from '../../bindings/aling-go/internal/content/libraryservice'
 
 import {
+  TranslateSubtitles,
+  TranslateSubtitlesRange,
+} from '../../bindings/aling-go/internal/content/subtitletranslateservice'
+
+import {
   PDFImport,
   PDFList,
   PDFLoad,
@@ -155,6 +160,7 @@ import {
   GetAIConfig,
   SetAIConfig,
   TestAIConnection,
+  TranslateBatch,
   TranslateStream,
   Explain,
   ChatStream,
@@ -244,6 +250,15 @@ export function initBridge(): void {
       RecentUpdatePosition(filePath, position),
     cacheSubtitles: (filePath: string, subs: SubtitleItem[]) => CacheSubtitles(filePath, subs),
     getCachedSubtitles: (filePath: string) => GetCachedSubtitles(filePath),
+    translateSubtitles: (sourceKind: string, sourceKey: string, subtitles: SubtitleItem[]) =>
+      TranslateSubtitles(sourceKind, sourceKey, subtitles),
+    translateSubtitlesRange: (
+      sourceKind: string,
+      sourceKey: string,
+      subtitles: SubtitleItem[],
+      fromTime: number,
+      windowSeconds: number,
+    ) => TranslateSubtitlesRange(sourceKind, sourceKey, subtitles, fromTime, windowSeconds),
 
     historyUpsert: (entry: HistoryUpsertInput) => HistoryUpsert(entry),
     historyUpdatePosition: (mediaKey: string, position: number, duration: number) =>
@@ -358,6 +373,7 @@ export function initBridge(): void {
     aiGetConfig: () => GetAIConfig(),
     aiSetConfig: (cfg: any) => SetAIConfig(cfg),
     aiTest: () => TestAIConnection(),
+    aiTranslateBatch: (texts: string[]) => TranslateBatch(texts).then((out) => out ?? []),
     aiTranslateStream: (text: string, context: string, reqId: string) =>
       TranslateStream(text, context, reqId),
     aiExplain: (text: string, context: string) => Explain(text, context),

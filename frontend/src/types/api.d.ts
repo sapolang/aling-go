@@ -59,6 +59,7 @@ import type {
   WebArticleRun,
   WebArticleSentence,
   WebArticleSaveResult,
+  SubtitleTranslateResult,
 } from '../../bindings/aling-go/internal/content/models'
 import type {
   AIChatMessage,
@@ -235,6 +236,20 @@ export interface ElectronAPI {
   extendedStats: () => Promise<ExtendedStats>
 
   whisperTranscribe: (filePath: string) => Promise<SubtitleItem[]>
+  /** 整份字幕翻译成中文，结果里带回双语字幕 */
+  translateSubtitles: (
+    sourceKind: string,
+    sourceKey: string,
+    subtitles: SubtitleItem[],
+  ) => Promise<SubtitleTranslateResult>
+  /** 只翻译 [fromTime, fromTime+windowSeconds) 窗口内的字幕，供边播边翻 */
+  translateSubtitlesRange: (
+    sourceKind: string,
+    sourceKey: string,
+    subtitles: SubtitleItem[],
+    fromTime: number,
+    windowSeconds: number,
+  ) => Promise<SubtitleTranslateResult>
   /** 带播放头位置的分段转录：优先识别播放头附近窗口 */
   whisperTranscribeAt: (filePath: string, playPosition: number) => Promise<SubtitleItem[]>
   /** 显式覆盖：忽略窗口缓存重新转录 */
@@ -373,6 +388,8 @@ export interface ElectronAPI {
   aiGetConfig: () => Promise<AIConfigView>
   aiSetConfig: (cfg: AIConfig) => Promise<ActionResult>
   aiTest: () => Promise<AITestResult>
+  /** 批量把英文句子翻译成中文，返回与输入等长、顺序对应的译文 */
+  aiTranslateBatch: (texts: string[]) => Promise<string[]>
   aiTranslateStream: (text: string, context: string, reqId: string) => Promise<AIStreamResult>
   aiExplain: (text: string, context: string) => Promise<AIExplainResult>
   aiChatStream: (req: AIChatRequest, reqId: string) => Promise<AIStreamResult>

@@ -22,6 +22,7 @@ import {
   FileAudio,
   FileVideo,
   Keyboard,
+  Loader2,
   Subtitles,
 } from 'lucide-react'
 import VideoStage from './player/VideoStage'
@@ -39,6 +40,12 @@ import { usePlaybackShortcuts } from './player/usePlaybackShortcuts'
 import { useAIPanel } from './player/useAIPanel'
 import { useFavoriteDialog } from './player/useFavoriteDialog'
 import { exportSubtitles, findNextEpisode, startTranscription } from './player/mediaOps'
+import {
+  resetRollingTranslation,
+  startSubtitleTranslation,
+  switchSubtitleMode,
+  translateAhead,
+} from './player/subtitleTranslation'
 import {
   ROUTE_LABELS,
   SUBTITLE_MODE_LABELS,
@@ -81,6 +88,7 @@ export default function PlayerPage() {
   const subtitles = usePlayerStore((s) => s.subtitles)
   const subtitleDisplayMode = usePlayerStore((s) => s.subtitleDisplayMode)
   const transcribing = usePlayerStore((s) => s.transcribing)
+  const translating = usePlayerStore((s) => s.subtitleTranslating)
   const transcriptionProgress = usePlayerStore((s) => s.transcriptionProgress)
   const transcriptionMetrics = usePlayerStore((s) => s.transcriptionMetrics)
   const transcriptionPaused = usePlayerStore((s) => s.transcriptionPaused)
@@ -499,6 +507,28 @@ export default function PlayerPage() {
     })
   }
 
+  // 整份字幕翻译成中文：配置预检、请求身份守卫与部分结果应用统一放在 subtitleTranslation。
+  const translateAll = () => {
+    void startSubtitleTranslation().then((result) => {
+      if (result === 'no-key') navigate('/settings/capability')
+    })
+  }
+
+  // 随播放头滚动翻译：只翻当前 30s 窗口，不阻塞播放、不限显示模式。
+  // played 每次推进都可能触发，重活与去重都在 subtitleTranslation 内完成。
+  useEffect(() => {
+    const unsub = usePlayerStore.subscribe((state, prev) => {
+      // 回退跳转（快退/拖动进度条）或切换媒体后，允许重新翻译新位置附近的窗口
+      if (state.played < prev.played - 1 || state.playSession !== prev.playSession) {
+        resetRollingTranslation()
+      }
+      if (state.played !== prev.played) translateAhead()
+    })
+    // 进入播放页/字幕刚加载时补一次当前窗口（覆盖 localStorage 恢复与首帧）
+    translateAhead()
+    return unsub
+  }, [])
+
   const toggleTranscriptionPause = () => {
     const paused = usePlayerStore.getState().transcriptionPaused
     const key = filePath || ''
@@ -583,7 +613,7 @@ export default function PlayerPage() {
                 <button
                   type="button"
                   className="pp-ghost-btn"
-                  title="字幕显示"
+                  title={translating ? '字幕显示（正在翻译）' : '字幕显示'}
                   aria-haspopup="menu"
                   aria-expanded={subtitleMenuOpen}
                   onClick={(e) => {
@@ -591,12 +621,8 @@ export default function PlayerPage() {
                     setSubtitleMenuOpen((open) => !open)
                   }}
                 >
-                  <Captions />
-                  <span>
-                    {subtitleDisplayMode === 'off'
-                      ? '字幕已隐藏'
-                      : `字幕 · ${SUBTITLE_MODE_LABELS[subtitleDisplayMode]}`}
-                  </span>
+                  {translating ? <Loader2 className="animate-spin" /> : <Captions />}
+                  <span>字幕 · {SUBTITLE_MODE_LABELS[subtitleDisplayMode]}</span>
                 </button>
                 {subtitleMenuOpen && (
                   <div
@@ -613,8 +639,11 @@ export default function PlayerPage() {
                         aria-checked={subtitleDisplayMode === mode}
                         className="pp-menu-item"
                         onClick={() => {
-                          usePlayerStore.getState().setSubtitleDisplayMode(mode)
                           setSubtitleMenuOpen(false)
+                          // 选「中」但仍有未翻译句时自动补翻；未配置 Key 时不切模式
+                          void switchSubtitleMode(mode).then((result) => {
+                            if (result === 'no-key') navigate('/settings/capability')
+                          })
                         }}
                       >
                         <span className="flex w-4 justify-center">
@@ -722,6 +751,8 @@ export default function PlayerPage() {
                 }}
                 onImportSrt={() => void handleLoadSrt()}
                 onTranscribe={transcribe}
+                onTranslateAll={() => void translateAll()}
+                translating={translating}
                 onExport={() => void exportSubtitles()}
                 onRetranscribe={() => transcribe(true)}
                 onTogglePause={toggleTranscriptionPause}

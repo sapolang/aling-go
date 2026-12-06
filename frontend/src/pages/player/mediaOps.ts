@@ -8,6 +8,7 @@ import type {
   WhisperSegmentsEvent,
 } from '@/types/api'
 import { showToast } from '@/components/feedback'
+import { cancelSubtitleTranslation } from './subtitleTranslation'
 
 /** 媒体库同文件夹内按名称自然排序，取当前文件的下一个（自动下一集） */
 export async function findNextEpisode(current: string): Promise<string | null> {
@@ -102,6 +103,8 @@ export async function startTranscription(
   { setLabel, retranscribe = false, seekPosition, paused = false }: TranscriptionCallbacks,
 ): Promise<void> {
   const st = usePlayerStore.getState()
+  // 转录会清空并重建字幕，翻译必须让路，避免迟到结果覆盖新字幕
+  cancelSubtitleTranslation()
   // 播放头位置随分段转录传给后端：优先识别附近窗口，并用于计算滞后
   const playPosition = seekPosition ?? st.played ?? 0
   // 在线视频走平台接口：已订阅节目按 episodeID 取，粘贴链接播放的按平台视频 ID 取

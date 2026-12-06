@@ -23,10 +23,15 @@ export const SUBTITLE_MODE_LABELS: Record<SubtitleDisplayMode, string> = {
   all: '全部',
   en: '仅英文',
   zh: '仅中文',
-  off: '隐藏',
 }
 
-export const SUBTITLE_MODES: SubtitleDisplayMode[] = ['all', 'en', 'zh', 'off']
+export const SUBTITLE_MODES: SubtitleDisplayMode[] = ['all', 'en', 'zh']
+
+// 边播边翻：每次只翻译播放头后 30s 的字幕，距已翻窗口末端不足 8s 时再翻下一个窗口
+export const SUBTITLE_TRANSLATE_WINDOW = 30
+export const SUBTITLE_TRANSLATE_LOOKAHEAD = 8
+// 跳转到中间时，播放头之前从未翻过的字幕按 60s 一块低优先级补齐
+export const SUBTITLE_TRANSLATE_BEHIND_CHUNK = 60
 
 // 播放页来源页面名称，用于返回按钮的可读提示
 export const ROUTE_LABELS: Record<string, string> = {
@@ -44,9 +49,9 @@ export const ROUTE_LABELS: Record<string, string> = {
 // 匹配 CJK 表意文字、假名、谚文及全角标点，用于区分中/英字幕行
 const CJK_RE = /[\u2e80-\u9fff\uf900-\ufaff\u3000-\u303f\u3040-\u30ff\uac00-\ud7af]/
 
-// 按显示模式过滤字幕文本行；off 模式在悬浮层隐藏，列表仍显示全文
+// 按显示模式过滤字幕文本行
 export function filterSubtitleText(text: string, mode: SubtitleDisplayMode): string {
-  if (mode === 'all' || mode === 'off') return text
+  if (mode === 'all') return text
   return text
     .split('\n')
     .filter((line) => (mode === 'zh' ? CJK_RE.test(line) : !CJK_RE.test(line)))

@@ -330,15 +330,10 @@ func (s *PlatformService) TranscribePodcast(episodeID int64, force bool) Podcast
 			localPath = ""
 		}
 	}
-	cacheKey := localPath
-	if cacheKey == "" {
-		cacheKey = audioURL
+	cachePath, err := podcastSubtitleCachePathFor(s.dataDir, localPath, audioURL)
+	if err != nil {
+		return fail(err)
 	}
-	if cacheKey == "" {
-		return fail(fmt.Errorf("该节目没有可转录的音频"))
-	}
-
-	cachePath := filepath.Join(s.dataDir, "subtitle-cache", md5Hash(cacheKey)+".json")
 	if !force {
 		if raw, err := os.ReadFile(cachePath); err == nil {
 			var cached []SubtitleItem
@@ -428,15 +423,11 @@ func (s *PlatformService) TranscribeBySource(sourceKind, videoID string, force b
 		return PlatformSubtitlesResult{Platform: kindLabel(kind), VideoID: id}
 	}
 
-	cachePath := s.platformSubtitleCachePath(kind, id)
 	if !force {
-		if raw, err := os.ReadFile(cachePath); err == nil {
-			var cached []SubtitleCue
-			if json.Unmarshal(raw, &cached) == nil && len(cached) > 0 {
-				r := result()
-				r.OK, r.Cues = true, normalizeSubtitleCues(cached, "")
-				return r
-			}
+		if cached := s.cachedSubtitleCues(kind, id); len(cached) > 0 {
+			r := result()
+			r.OK, r.Cues = true, cached
+			return r
 		}
 	}
 
@@ -462,10 +453,7 @@ func (s *PlatformService) TranscribeBySource(sourceKind, videoID string, force b
 		}
 	}
 
-	if raw, err := json.Marshal(cues); err == nil {
-		_ = os.MkdirAll(filepath.Dir(cachePath), 0755)
-		_ = os.WriteFile(cachePath, raw, 0644)
-	}
+	s.cacheSubtitleCues(kind, id, cues)
 	r := result()
 	r.OK, r.Cues = true, cues
 	return r
@@ -569,15 +557,7 @@ func normalizePlatformSource(sourceKind, videoID string) (platformKind, string, 
 // subtitlesByPlatform 按平台 + 视频 ID 取字幕：只读缓存、抓官方字幕，不触发本地转录。
 // 本地转录由用户点击「转录字幕」走 TranscribeBySource。
 func (s *PlatformService) subtitlesByPlatform(kind platformKind, id string) PlatformSubtitlesResult {
-	cachePath := s.platformSubtitleCachePath(kind, id)
-
-	var cues []SubtitleCue
-	if raw, err := os.ReadFile(cachePath); err == nil {
-		var cached []SubtitleCue
-		if err := json.Unmarshal(raw, &cached); err == nil {
-			cues = normalizeSubtitleCues(cached, "")
-		}
-	}
+	cues := s.cachedSubtitleCues(kind, id)
 
 	if len(cues) == 0 {
 		var err error
@@ -590,10 +570,7 @@ func (s *PlatformService) subtitlesByPlatform(kind platformKind, id string) Plat
 			}
 		}
 
-		if raw, err := json.Marshal(cues); err == nil {
-			_ = os.MkdirAll(filepath.Dir(cachePath), 0755)
-			_ = os.WriteFile(cachePath, raw, 0644)
-		}
+		s.cacheSubtitleCues(kind, id, cues)
 	}
 
 	return PlatformSubtitlesResult{
@@ -602,6 +579,43 @@ func (s *PlatformService) subtitlesByPlatform(kind platformKind, id string) Plat
 		VideoID:  id,
 		Cues:     cues,
 	}
+}
+
+// cachedSubtitleCues 只读平台整份字幕缓存，不触发网络请求。
+// 整份翻译也写回这份缓存，保证重开视频读到的仍是同一份字幕。
+func (s *PlatformService) cachedSubtitleCues(kind platformKind, id string) []SubtitleCue {
+	raw, err := os.ReadFile(s.platformSubtitleCachePath(kind, id))
+	if err != nil {
+		return nil
+	}
+	var cached []SubtitleCue
+	if err := json.Unmarshal(raw, &cached); err != nil {
+		return nil
+	}
+	return normalizeSubtitleCues(cached, "")
+}
+
+func (s *PlatformService) cacheSubtitleCues(kind platformKind, id string, cues []SubtitleCue) {
+	raw, err := json.Marshal(cues)
+	if err != nil {
+		return
+	}
+	path := s.platformSubtitleCachePath(kind, id)
+	_ = os.MkdirAll(filepath.Dir(path), 0755)
+	_ = os.WriteFile(path, raw, 0644)
+}
+
+// podcastSubtitleCachePathFor 按「已下载文件优先、其次音频直链」的规则生成播客字幕缓存路径，
+// 保证转录写缓存和重开节目读取缓存使用同一个键。
+func podcastSubtitleCachePathFor(dataDir, localPath, audioURL string) (string, error) {
+	cacheKey := localPath
+	if cacheKey == "" {
+		cacheKey = audioURL
+	}
+	if cacheKey == "" {
+		return "", fmt.Errorf("该节目没有可转录的音频")
+	}
+	return filepath.Join(dataDir, "subtitle-cache", md5Hash(cacheKey)+".json"), nil
 }
 
 // platformSubtitleCachePath 是官方字幕与手动转录共用的缓存位置：

@@ -98,10 +98,24 @@ export interface BiliPartItem {
   duration: number
 }
 
-// 字幕显示模式：all=全部（双语）、en=仅英文、zh=仅中文、off=隐藏悬浮字幕
-export type SubtitleDisplayMode = 'all' | 'en' | 'zh' | 'off'
+// 字幕显示模式：all=全部（双语）、en=仅英文、zh=仅中文
+export type SubtitleDisplayMode = 'all' | 'en' | 'zh'
 
 const SUBTITLE_MODE_KEY = 'aling.subtitleDisplayMode'
+const SUBTITLE_OVERLAY_VISIBLE_KEY = 'aling.subtitleOverlayVisible'
+
+// 兼容旧版本存下的 off：移除隐藏模式后回退到默认「全部」
+const loadSubtitleDisplayMode = (): SubtitleDisplayMode => {
+  if (typeof localStorage === 'undefined') return 'all'
+  const saved = localStorage.getItem(SUBTITLE_MODE_KEY)
+  return saved === 'en' || saved === 'zh' ? saved : 'all'
+}
+
+// 画面字幕浮层开关：只控制播放器上叠加的字幕，不影响右侧列表与 mini 条
+const loadSubtitleOverlayVisible = (): boolean => {
+  if (typeof localStorage === 'undefined') return true
+  return localStorage.getItem(SUBTITLE_OVERLAY_VISIBLE_KEY) !== '0'
+}
 
 interface PlayerStore {
   filePath: string | null
@@ -131,6 +145,8 @@ interface PlayerStore {
   loopEnd: number | null
   transcribing: boolean
   transcriptionProgress: number
+  /** 整份字幕翻译进行中：用于面板持续提示与防重复触发 */
+  subtitleTranslating: boolean
   /** 转录阶段文案，如「下载音频」「准备音频」「转录中」；存 store 便于快进重启时复用 */
   transcriptionLabel: string
   transcriptionMetrics: TranscriptionMetrics | null
@@ -145,6 +161,8 @@ interface PlayerStore {
   autoPause: boolean
   hoverPause: boolean
   subtitleDisplayMode: SubtitleDisplayMode
+  /** 是否显示播放器画面上的字幕浮层；与右侧字幕列表、mini 条无关 */
+  subtitleOverlayVisible: boolean
   volume: number
   muted: boolean
   subtitleFontScale: number
@@ -177,6 +195,7 @@ interface PlayerStore {
   setCurrentSubtitleIndex: (index: number) => void
   setLoop: (start: number | null, end: number | null) => void
   setTranscribing: (v: boolean) => void
+  setSubtitleTranslating: (v: boolean) => void
   setTranscriptionProgress: (p: number) => void
   setTranscriptionLabel: (label: string) => void
   setTranscriptionMetrics: (m: TranscriptionMetrics | null) => void
@@ -192,6 +211,7 @@ interface PlayerStore {
   setAutoPause: (v: boolean) => void
   setHoverPause: (v: boolean) => void
   setSubtitleDisplayMode: (mode: SubtitleDisplayMode) => void
+  setSubtitleOverlayVisible: (visible: boolean) => void
   adjustVolume: (delta: number) => void
   setVolume: (volume: number) => void
   toggleMuted: () => void
@@ -222,6 +242,7 @@ export const usePlayerStore = create<PlayerStore>((set) => ({
   loopStart: null,
   loopEnd: null,
   transcribing: false,
+  subtitleTranslating: false,
   transcriptionProgress: 0,
   transcriptionLabel: '',
   transcriptionMetrics: null,
@@ -238,10 +259,8 @@ export const usePlayerStore = create<PlayerStore>((set) => ({
   autoPause: typeof localStorage !== 'undefined' && localStorage.getItem(AUTO_PAUSE_KEY) === '1',
   // 默认关闭：悬停即暂停会打断浏览字幕的节奏。显式开启过（'1'）才沿用用户偏好。
   hoverPause: typeof localStorage !== 'undefined' && localStorage.getItem(HOVER_PAUSE_KEY) === '1',
-  subtitleDisplayMode:
-    (typeof localStorage !== 'undefined' &&
-      (localStorage.getItem(SUBTITLE_MODE_KEY) as SubtitleDisplayMode)) ||
-    'all',
+  subtitleDisplayMode: loadSubtitleDisplayMode(),
+  subtitleOverlayVisible: loadSubtitleOverlayVisible(),
   volume: loadVolume(),
   muted: typeof localStorage !== 'undefined' && localStorage.getItem(MUTED_KEY) === '1',
   subtitleFontScale: loadFontScale(),
@@ -270,6 +289,7 @@ export const usePlayerStore = create<PlayerStore>((set) => ({
       currentSubtitleIndex: -1,
       loopStart: null,
       loopEnd: null,
+      subtitleTranslating: false,
       transcriptionLabel: '',
       transcriptionMetrics: null,
       transcriptionPaused: false,
@@ -308,6 +328,7 @@ export const usePlayerStore = create<PlayerStore>((set) => ({
   setCurrentSubtitleIndex: (currentSubtitleIndex) => set({ currentSubtitleIndex }),
   setLoop: (loopStart, loopEnd) => set({ loopStart, loopEnd }),
   setTranscribing: (transcribing) => set({ transcribing }),
+  setSubtitleTranslating: (subtitleTranslating) => set({ subtitleTranslating }),
   setTranscriptionProgress: (transcriptionProgress) => set({ transcriptionProgress }),
   setTranscriptionLabel: (transcriptionLabel) => set({ transcriptionLabel }),
   setTranscriptionMetrics: (transcriptionMetrics) => set({ transcriptionMetrics }),
@@ -334,6 +355,7 @@ export const usePlayerStore = create<PlayerStore>((set) => ({
       loopStart: null,
       loopEnd: null,
       transcribing: false,
+      subtitleTranslating: false,
       transcriptionProgress: 0,
       transcriptionLabel: '',
       transcriptionMetrics: null,
@@ -371,6 +393,10 @@ export const usePlayerStore = create<PlayerStore>((set) => ({
   setSubtitleDisplayMode: (subtitleDisplayMode) => {
     persist(SUBTITLE_MODE_KEY, subtitleDisplayMode)
     set({ subtitleDisplayMode })
+  },
+  setSubtitleOverlayVisible: (subtitleOverlayVisible) => {
+    persist(SUBTITLE_OVERLAY_VISIBLE_KEY, subtitleOverlayVisible ? '1' : '0')
+    set({ subtitleOverlayVisible })
   },
   adjustVolume: (delta) =>
     set((s) => {
