@@ -27,6 +27,12 @@ export const SUBTITLE_MODE_LABELS: Record<SubtitleDisplayMode, string> = {
 
 export const SUBTITLE_MODES: SubtitleDisplayMode[] = ['all', 'en', 'zh']
 
+// 边播边翻：每次只翻译播放头后 30s 的字幕，距已翻窗口末端不足 8s 时再翻下一个窗口
+export const SUBTITLE_TRANSLATE_WINDOW = 30
+export const SUBTITLE_TRANSLATE_LOOKAHEAD = 8
+// 跳转到中间时，播放头之前从未翻过的字幕按 60s 一块低优先级补齐
+export const SUBTITLE_TRANSLATE_BEHIND_CHUNK = 60
+
 // 播放页来源页面名称，用于返回按钮的可读提示
 export const ROUTE_LABELS: Record<string, string> = {
   '/': '文件库',

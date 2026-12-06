@@ -40,7 +40,12 @@ import { usePlaybackShortcuts } from './player/usePlaybackShortcuts'
 import { useAIPanel } from './player/useAIPanel'
 import { useFavoriteDialog } from './player/useFavoriteDialog'
 import { exportSubtitles, findNextEpisode, startTranscription } from './player/mediaOps'
-import { startSubtitleTranslation, switchSubtitleMode } from './player/subtitleTranslation'
+import {
+  resetRollingTranslation,
+  startSubtitleTranslation,
+  switchSubtitleMode,
+  translateAhead,
+} from './player/subtitleTranslation'
 import {
   ROUTE_LABELS,
   SUBTITLE_MODE_LABELS,
@@ -508,6 +513,21 @@ export default function PlayerPage() {
       if (result === 'no-key') navigate('/settings/capability')
     })
   }
+
+  // 随播放头滚动翻译：只翻当前 30s 窗口，不阻塞播放、不限显示模式。
+  // played 每次推进都可能触发，重活与去重都在 subtitleTranslation 内完成。
+  useEffect(() => {
+    const unsub = usePlayerStore.subscribe((state, prev) => {
+      // 回退跳转（快退/拖动进度条）或切换媒体后，允许重新翻译新位置附近的窗口
+      if (state.played < prev.played - 1 || state.playSession !== prev.playSession) {
+        resetRollingTranslation()
+      }
+      if (state.played !== prev.played) translateAhead()
+    })
+    // 进入播放页/字幕刚加载时补一次当前窗口（覆盖 localStorage 恢复与首帧）
+    translateAhead()
+    return unsub
+  }, [])
 
   const toggleTranscriptionPause = () => {
     const paused = usePlayerStore.getState().transcriptionPaused

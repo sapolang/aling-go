@@ -242,6 +242,14 @@ export interface ElectronAPI {
     sourceKey: string,
     subtitles: SubtitleItem[],
   ) => Promise<SubtitleTranslateResult>
+  /** 只翻译 [fromTime, fromTime+windowSeconds) 窗口内的字幕，供边播边翻 */
+  translateSubtitlesRange: (
+    sourceKind: string,
+    sourceKey: string,
+    subtitles: SubtitleItem[],
+    fromTime: number,
+    windowSeconds: number,
+  ) => Promise<SubtitleTranslateResult>
   /** 带播放头位置的分段转录：优先识别播放头附近窗口 */
   whisperTranscribeAt: (filePath: string, playPosition: number) => Promise<SubtitleItem[]>
   /** 显式覆盖：忽略窗口缓存重新转录 */

@@ -69,7 +69,10 @@ import {
   GetCachedSubtitles,
 } from '../../bindings/aling-go/internal/content/libraryservice'
 
-import { TranslateSubtitles } from '../../bindings/aling-go/internal/content/subtitletranslateservice'
+import {
+  TranslateSubtitles,
+  TranslateSubtitlesRange,
+} from '../../bindings/aling-go/internal/content/subtitletranslateservice'
 
 import {
   PDFImport,
@@ -248,6 +251,13 @@ export function initBridge(): void {
     getCachedSubtitles: (filePath: string) => GetCachedSubtitles(filePath),
     translateSubtitles: (sourceKind: string, sourceKey: string, subtitles: SubtitleItem[]) =>
       TranslateSubtitles(sourceKind, sourceKey, subtitles),
+    translateSubtitlesRange: (
+      sourceKind: string,
+      sourceKey: string,
+      subtitles: SubtitleItem[],
+      fromTime: number,
+      windowSeconds: number,
+    ) => TranslateSubtitlesRange(sourceKind, sourceKey, subtitles, fromTime, windowSeconds),
 
     historyUpsert: (entry: HistoryUpsertInput) => HistoryUpsert(entry),
     historyUpdatePosition: (mediaKey: string, position: number, duration: number) =>

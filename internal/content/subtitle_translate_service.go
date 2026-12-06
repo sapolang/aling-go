@@ -13,9 +13,10 @@ type batchTranslator interface {
 	TranslateBatch(texts []string) ([]string, error)
 }
 
-// SubtitleTranslateService 把整份英文字幕翻译成中文，并把译文拼进字幕文本：
+// SubtitleTranslateService 把英文字幕翻译成中文，并把译文拼进字幕文本：
 // 每句变成 "原文\n译文"，与前端「全部 / 仅英文 / 仅中文」的按行过滤保持一致。
-// 翻译逐批进行，每批完成即写回字幕缓存，中断后重开媒体仍能看到已翻译部分。
+// 支持整份翻译与播放窗口翻译；逐批进行，每批完成即写回字幕缓存，
+// 中断后重开媒体仍能看到已翻译部分。
 type SubtitleTranslateService struct {
 	library  *LibraryService
 	platform *PlatformService
@@ -47,12 +48,27 @@ func subtitleHasCJK(text string) bool {
 	return false
 }
 
-// TranslateSubtitles 翻译前端当前显示的字幕。只对尚无中文的行翻译；
+// TranslateSubtitles 翻译前端当前显示的全部字幕。
+func (s *SubtitleTranslateService) TranslateSubtitles(sourceKind, sourceKey string, items []SubtitleItem) SubtitleTranslateResult {
+	return s.translateByFilter(sourceKind, sourceKey, items, func(SubtitleItem) bool { return true })
+}
+
+// TranslateSubtitlesRange 只翻译 startTime 落在 [fromTime, fromTime+windowSeconds)
+// 窗口内的字幕，供播放时边播边翻。窗口外的字幕原样保留，避免一次翻译整份字幕。
+// 边界按 startTime 判断：跨越窗口起点的长句由它所属的位置决定，不重复翻译。
+func (s *SubtitleTranslateService) TranslateSubtitlesRange(sourceKind, sourceKey string, items []SubtitleItem, fromTime, windowSeconds float64) SubtitleTranslateResult {
+	return s.translateByFilter(sourceKind, sourceKey, items, func(sub SubtitleItem) bool {
+		return sub.StartTime >= fromTime && sub.StartTime < fromTime+windowSeconds
+	})
+}
+
+// translateByFilter 翻译 inScope 选中的字幕。只对尚无中文的行翻译；
 // 已是双语或纯中文的行原样保留。译文按来源写回缓存并返回前端：
 // 本地文件与导入 SRT 走 LibraryService 缓存，平台视频走平台字幕缓存，
 // 保证重开媒体时读到的仍是同一份字幕。
+// Items 始终是完整字幕列表（含未翻译部分），前端可整体替换显示。
 // 错误只写进 result.Error（不 reject），并带上已翻译的部分，前端据此刷新。
-func (s *SubtitleTranslateService) TranslateSubtitles(sourceKind, sourceKey string, items []SubtitleItem) SubtitleTranslateResult {
+func (s *SubtitleTranslateService) translateByFilter(sourceKind, sourceKey string, items []SubtitleItem, inScope func(SubtitleItem) bool) SubtitleTranslateResult {
 	if len(items) == 0 {
 		return SubtitleTranslateResult{Error: "没有可翻译的字幕"}
 	}
@@ -64,13 +80,18 @@ func (s *SubtitleTranslateService) TranslateSubtitles(sourceKind, sourceKey stri
 	subs := make([]SubtitleItem, len(items))
 	copy(subs, items)
 
-	// 收集需要翻译的下标与原文；已有中文的跳过
+	// 收集需要翻译的下标与原文；窗口外、已有中文和空行的跳过
 	type job struct {
 		idx  int
 		text string
 	}
 	jobs := make([]job, 0, len(subs))
+	inScopeCount := 0
 	for i, sub := range subs {
+		if !inScope(sub) {
+			continue
+		}
+		inScopeCount++
 		text := strings.TrimSpace(sub.Text)
 		if text == "" || subtitleHasCJK(text) {
 			continue
@@ -79,8 +100,8 @@ func (s *SubtitleTranslateService) TranslateSubtitles(sourceKind, sourceKey stri
 	}
 	res := SubtitleTranslateResult{
 		OK:      true,
-		Count:   len(subs),
-		Skipped: len(subs) - len(jobs),
+		Count:   inScopeCount,
+		Skipped: inScopeCount - len(jobs),
 	}
 	if len(jobs) == 0 {
 		res.Items = subs
@@ -106,7 +127,12 @@ func (s *SubtitleTranslateService) TranslateSubtitles(sourceKind, sourceKey stri
 			return res
 		}
 		for k, j := range jobs[start:end] {
-			subs[j.idx].Text = j.text + "\n" + strings.TrimSpace(translated[k])
+			zh := strings.TrimSpace(translated[k])
+			// 逐句兜底时该句保留的是原文，不重复拼一遍
+			if zh == "" || zh == j.text {
+				continue
+			}
+			subs[j.idx].Text = j.text + "\n" + zh
 		}
 		save(subs)
 	}

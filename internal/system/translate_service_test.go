@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -75,13 +76,60 @@ func TestTranslateBatchParsesFencedJSON(t *testing.T) {
 	}
 }
 
-func TestTranslateBatchRejectsLengthMismatch(t *testing.T) {
+// 模型漏译导致条数不齐时，回退逐句翻译，返回等长结果而不是让整批失败。
+func TestTranslateBatchFallsBackOnLengthMismatch(t *testing.T) {
 	setupAITestDB(t)
-	s := newTestAIServiceFor(t, "model-mismatch", `["只有一条"]`)
+	// 批量请求返回 1 条（不匹配），逐句请求各返回 1 条（匹配）
+	var calls int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&calls, 1)
+		body, _ := io.ReadAll(r.Body)
+		content := `["译:one"]`
+		// 请求体里 user content 的引号被转义，用关键词判断批量还是逐句
+		if strings.Contains(string(body), "one") && strings.Contains(string(body), "two") {
+			content = `["只有一条"]`
+		} else if strings.Contains(string(body), "two") {
+			content = `["译:two"]`
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, chatCompletionBody(content))
+	}))
+	defer srv.Close()
+	s := &AIService{cfg: AIConfig{BaseURL: srv.URL, Model: "model-fallback", APIKey: "test-key"}}
 
-	if _, err := s.service.TranslateBatch([]string{"one", "two"}); err == nil ||
-		!strings.Contains(err.Error(), "译文条数不匹配") {
-		t.Fatalf("err = %v, want 译文条数不匹配", err)
+	out, err := s.TranslateBatch([]string{"one", "two"})
+	if err != nil {
+		t.Fatalf("TranslateBatch: %v", err)
+	}
+	if len(out) != 2 || out[0] != "译:one" || out[1] != "译:two" {
+		t.Fatalf("out = %v, want [译:one 译:two]", out)
+	}
+	if got := atomic.LoadInt32(&calls); got != 3 {
+		t.Fatalf("request count = %d, want 3 (1 batch + 2 single)", got)
+	}
+}
+
+// 逐句回退仍失败时保留原文，保证整批等长、不让窗口翻译整体失败。
+func TestTranslateBatchFallbackKeepsSourceOnFailure(t *testing.T) {
+	setupAITestDB(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		content := `[]`
+		if strings.Contains(string(body), "one") && strings.Contains(string(body), "two") {
+			content = `["只有一条"]`
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, chatCompletionBody(content))
+	}))
+	defer srv.Close()
+	s := &AIService{cfg: AIConfig{BaseURL: srv.URL, Model: "model-keep", APIKey: "test-key"}}
+
+	out, err := s.TranslateBatch([]string{"one", "two"})
+	if err != nil {
+		t.Fatalf("TranslateBatch: %v", err)
+	}
+	if len(out) != 2 || out[0] != "one" || out[1] != "two" {
+		t.Fatalf("out = %v, want original texts", out)
 	}
 }
 

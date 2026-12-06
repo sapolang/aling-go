@@ -290,3 +290,85 @@ func TestTranslateSubtitlesPodcastAudioURL(t *testing.T) {
 		t.Fatalf("podcast cache = %+v, want translated bilingual item", got)
 	}
 }
+
+// 边播边翻只翻译当前 30s 窗口：窗口外不动、已有中文跳过，
+// 返回的 Items 仍是完整列表，便于前端整体替换显示。
+func TestTranslateSubtitlesRange(t *testing.T) {
+	dir := t.TempDir()
+	lib := NewLibraryService(nil, dir)
+	file := "/media/window.mp3"
+	items := []SubtitleItem{
+		{ID: 1, StartTime: 0, EndTime: 1, Text: "Before"},
+		{ID: 2, StartTime: 5, EndTime: 6, Text: "Hello"},
+		{ID: 3, StartTime: 10, EndTime: 11, Text: "你好"},
+		{ID: 4, StartTime: 15, EndTime: 16, Text: "World"},
+		{ID: 5, StartTime: 40, EndTime: 41, Text: "After"},
+	}
+
+	fake := &fakeBatchTranslator{}
+	svc := &SubtitleTranslateService{library: lib, platform: &PlatformService{dataDir: dir}, ai: fake}
+	res := svc.TranslateSubtitlesRange("html5", file, items, 5, 30)
+	if !res.OK || res.Error != "" {
+		t.Fatalf("TranslateSubtitlesRange: %+v", res)
+	}
+	// 窗口 [5,35) 内仅 2、4 需要翻；3 已有中文，1/5 在窗口外
+	if len(fake.calls) != 1 || len(fake.calls[0]) != 2 {
+		t.Fatalf("batch calls = %v, want one batch of 2", fake.calls)
+	}
+	if res.Count != 3 || res.Skipped != 1 {
+		t.Fatalf("result = %+v, want Count=3 Skipped=1", res)
+	}
+	if len(res.Items) != len(items) {
+		t.Fatalf("items = %d, want %d", len(res.Items), len(items))
+	}
+	if res.Items[1].Text != "Hello\n译:Hello" || res.Items[3].Text != "World\n译:World" {
+		t.Fatalf("window items not translated: %+v", res.Items)
+	}
+	if res.Items[0].Text != "Before" || res.Items[4].Text != "After" {
+		t.Fatalf("items outside window changed: %+v", res.Items)
+	}
+	if res.Items[2].Text != "你好" {
+		t.Fatalf("Chinese item changed: %q", res.Items[2].Text)
+	}
+
+	// 缓存写回完整列表，窗口外保持原样
+	got := lib.GetCachedSubtitles(file)
+	if len(got) != 5 || got[0].Text != "Before" || got[4].Text != "After" {
+		t.Fatalf("cached items = %+v, want full list with outside window untouched", got)
+	}
+}
+
+// 播放推进到下一个窗口时只翻新进入的句子，已翻过的句子不重复请求。
+func TestTranslateSubtitlesRangeRolling(t *testing.T) {
+	dir := t.TempDir()
+	lib := NewLibraryService(nil, dir)
+	file := "/media/rolling.mp3"
+	items := []SubtitleItem{
+		{ID: 1, StartTime: 0, EndTime: 1, Text: "First"},
+		{ID: 2, StartTime: 35, EndTime: 36, Text: "Second"},
+	}
+
+	fake := &fakeBatchTranslator{}
+	svc := &SubtitleTranslateService{library: lib, platform: &PlatformService{dataDir: dir}, ai: fake}
+	first := svc.TranslateSubtitlesRange("html5", file, items, 0, 30)
+	if !first.OK || first.Count != 1 || len(fake.calls) != 1 {
+		t.Fatalf("first window: %+v, calls=%v", first, fake.calls)
+	}
+
+	second := svc.TranslateSubtitlesRange("html5", file, first.Items, 10, 30)
+	if !second.OK || second.Count != 1 || len(fake.calls) != 2 {
+		t.Fatalf("second window: %+v, calls=%v", second, fake.calls)
+	}
+	if fake.calls[1][0] != "Second" {
+		t.Fatalf("second window texts = %v, want [Second]", fake.calls[1])
+	}
+	if !strings.Contains(second.Items[0].Text, "\n译:") {
+		t.Errorf("first window text lost on rolling: %q", second.Items[0].Text)
+	}
+
+	// 重复同一窗口不再请求 AI（幂等）
+	third := svc.TranslateSubtitlesRange("html5", file, second.Items, 10, 30)
+	if !third.OK || third.Count != 1 || third.Skipped != 1 || len(fake.calls) != 2 {
+		t.Fatalf("repeat window: %+v, calls=%v", third, fake.calls)
+	}
+}
