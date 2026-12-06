@@ -102,12 +102,19 @@ export interface BiliPartItem {
 export type SubtitleDisplayMode = 'all' | 'en' | 'zh'
 
 const SUBTITLE_MODE_KEY = 'aling.subtitleDisplayMode'
+const SUBTITLE_OVERLAY_VISIBLE_KEY = 'aling.subtitleOverlayVisible'
 
 // 兼容旧版本存下的 off：移除隐藏模式后回退到默认「全部」
 const loadSubtitleDisplayMode = (): SubtitleDisplayMode => {
   if (typeof localStorage === 'undefined') return 'all'
   const saved = localStorage.getItem(SUBTITLE_MODE_KEY)
   return saved === 'en' || saved === 'zh' ? saved : 'all'
+}
+
+// 画面字幕浮层开关：只控制播放器上叠加的字幕，不影响右侧列表与 mini 条
+const loadSubtitleOverlayVisible = (): boolean => {
+  if (typeof localStorage === 'undefined') return true
+  return localStorage.getItem(SUBTITLE_OVERLAY_VISIBLE_KEY) !== '0'
 }
 
 interface PlayerStore {
@@ -154,6 +161,8 @@ interface PlayerStore {
   autoPause: boolean
   hoverPause: boolean
   subtitleDisplayMode: SubtitleDisplayMode
+  /** 是否显示播放器画面上的字幕浮层；与右侧字幕列表、mini 条无关 */
+  subtitleOverlayVisible: boolean
   volume: number
   muted: boolean
   subtitleFontScale: number
@@ -202,6 +211,7 @@ interface PlayerStore {
   setAutoPause: (v: boolean) => void
   setHoverPause: (v: boolean) => void
   setSubtitleDisplayMode: (mode: SubtitleDisplayMode) => void
+  setSubtitleOverlayVisible: (visible: boolean) => void
   adjustVolume: (delta: number) => void
   setVolume: (volume: number) => void
   toggleMuted: () => void
@@ -250,6 +260,7 @@ export const usePlayerStore = create<PlayerStore>((set) => ({
   // 默认关闭：悬停即暂停会打断浏览字幕的节奏。显式开启过（'1'）才沿用用户偏好。
   hoverPause: typeof localStorage !== 'undefined' && localStorage.getItem(HOVER_PAUSE_KEY) === '1',
   subtitleDisplayMode: loadSubtitleDisplayMode(),
+  subtitleOverlayVisible: loadSubtitleOverlayVisible(),
   volume: loadVolume(),
   muted: typeof localStorage !== 'undefined' && localStorage.getItem(MUTED_KEY) === '1',
   subtitleFontScale: loadFontScale(),
@@ -382,6 +393,10 @@ export const usePlayerStore = create<PlayerStore>((set) => ({
   setSubtitleDisplayMode: (subtitleDisplayMode) => {
     persist(SUBTITLE_MODE_KEY, subtitleDisplayMode)
     set({ subtitleDisplayMode })
+  },
+  setSubtitleOverlayVisible: (subtitleOverlayVisible) => {
+    persist(SUBTITLE_OVERLAY_VISIBLE_KEY, subtitleOverlayVisible ? '1' : '0')
+    set({ subtitleOverlayVisible })
   },
   adjustVolume: (delta) =>
     set((s) => {

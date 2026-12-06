@@ -6,7 +6,7 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react'
-import { Loader2, Pin, PinOff } from 'lucide-react'
+import { Captions, CaptionsOff, Loader2, Pin, PinOff } from 'lucide-react'
 import { usePlayerStore } from '@/stores/playerStore'
 import type { ShortcutActionId } from '@/stores/shortcutStore'
 import { findCueIndexAt } from '@/lib/subtitles'
@@ -26,6 +26,7 @@ function VideoSubtitleOverlay({ renderWords }: VideoSubtitleOverlayProps) {
   const subtitles = usePlayerStore((s) => s.subtitles)
   const subtitleOffset = usePlayerStore((s) => s.subtitleOffset)
   const displayMode = usePlayerStore((s) => s.subtitleDisplayMode)
+  const overlayVisible = usePlayerStore((s) => s.subtitleOverlayVisible)
   const fontScale = usePlayerStore((s) => s.subtitleFontScale)
   const bandHeight = usePlayerStore((s) => s.subtitleBandHeight)
   const setBandHeight = usePlayerStore((s) => s.setSubtitleBandHeight)
@@ -75,9 +76,9 @@ function VideoSubtitleOverlay({ renderWords }: VideoSubtitleOverlayProps) {
 
   const overlayHeight = Math.max(dragHeight ?? bandHeight, sub && text ? contentHeight : 0)
 
-  // 整个文件没有字幕时不渲染浮层（含遮罩），避免盖住视频自带字幕；
-  // 有字幕时遮罩常驻，仅文字按句切换
-  if (subtitles.length === 0) return null
+  // 整个文件没有字幕或用户手动隐藏画面字幕时不渲染浮层（含遮罩），
+  // 避免盖住视频自带字幕；有字幕且可见时遮罩常驻，仅文字按句切换
+  if (!overlayVisible || subtitles.length === 0) return null
 
   return (
     <div
@@ -161,6 +162,8 @@ export default function VideoStage({
 }: VideoStageProps) {
   const playing = usePlayerStore((s) => s.playing)
   const sourceKind = usePlayerStore((s) => s.sourceKind)
+  const subtitleOverlayVisible = usePlayerStore((s) => s.subtitleOverlayVisible)
+  const hasSubtitles = usePlayerStore((s) => s.subtitles.length > 0)
   // 缓冲中状态：原生视频卡顿时给出明确反馈，避免用户以为界面卡死
   const [buffering, setBuffering] = useState(false)
   const { pinned, controlsShown, showControls, holdControls, scheduleHide, togglePin } =
@@ -275,6 +278,25 @@ export default function VideoStage({
             onHelp={onHelp}
             aiActive={aiActive}
           />
+          {/* 画面字幕开关：只切换贴在视频下方的浮层，不影响右侧字幕面板 */}
+          <button
+            type="button"
+            className="pp-pin pp-caption-toggle"
+            title={subtitleOverlayVisible ? '隐藏画面字幕' : '显示画面字幕'}
+            aria-label={subtitleOverlayVisible ? '隐藏画面字幕' : '显示画面字幕'}
+            aria-pressed={subtitleOverlayVisible}
+            disabled={!hasSubtitles}
+            onClick={(e) => {
+              e.stopPropagation()
+              usePlayerStore.getState().setSubtitleOverlayVisible(!subtitleOverlayVisible)
+            }}
+          >
+            {subtitleOverlayVisible ? (
+              <Captions className="h-4 w-4" />
+            ) : (
+              <CaptionsOff className="h-4 w-4" />
+            )}
+          </button>
           <button
             type="button"
             className="pp-pin"
