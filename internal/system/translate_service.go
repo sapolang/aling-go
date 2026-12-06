@@ -22,12 +22,17 @@ import (
 )
 
 const (
-	aiKindTranslate = "translate"
-	aiKindExplain   = "explain"
+	aiKindTranslate      = "translate"
+	aiKindExplain        = "explain"
+	aiKindTranslateBatch = "translate-batch"
 	// 提示词版本参与缓存 key，改 prompt 后不会命中旧缓存
-	aiPromptVersion  = "v1"
-	defaultAIBaseURL = "https://api.deepseek.com/v1"
-	defaultAIModel   = "deepseek-chat"
+	aiPromptVersion = "v1"
+	// 批量字幕翻译单独的版本：改 batch prompt 只让批量缓存失效，不影响单句翻译与解释
+	aiBatchPromptVersion = "v2"
+	defaultAIBaseURL     = "https://api.deepseek.com/v1"
+	defaultAIModel       = "deepseek-chat"
+	// SubtitleTranslateBatchSize 整份字幕翻译每批句数：一次请求翻多句，兼顾 context 长度与请求次数。
+	SubtitleTranslateBatchSize = 30
 )
 
 // AIConfig 本地持久化的模型接入配置（含 API Key，文件权限 0600）
@@ -256,6 +261,99 @@ const aiTranslateSystemPrompt = `你是英语学习助手。把用户提供的�
 1. 只输出译文，不要解释、不要加引号、不要输出原文
 2. 保留人名、地名、专有名词和必要的英文术语
 3. 如果有上下文，结合上下文确定词义与语气`
+
+// aiTranslateBatchSystemPrompt 整份字幕批量翻译：输入是 JSON 字符串数组，
+// 要求原样返回等长的 JSON 字符串数组，顺序一一对应。
+// 字幕常是连续短对话，模型容易把相邻几句合并成一条导致条数不齐，这里显式禁止合并/拆分。
+const aiTranslateBatchSystemPrompt = `你是英语学习助手。用户会给你一个 JSON 字符串数组，里面是英文字幕句子。
+请逐句翻译，输出 JSON 字符串数组：第 i 条译文必须对应第 i 句原文，一一对应，不多不少。
+
+严格要求（必须遵守）：
+1. 原文里有几句话，译文就必须有几条，长度完全一致，顺序完全一致。
+2. 即使相邻句子语义连贯、看起来像同一句话，也严禁合并成一条译文；同样严禁把一句拆成多条。
+3. 只输出 JSON 字符串数组本身，不要编号、不要解释、不要代码块标记、不要输出原文。
+4. 每句译文自然、准确、通顺，保留人名、地名、专有名词和必要的英文术语，语气贴合口语字幕。`
+
+// errTranslationLengthMismatch 表示模型返回的译文条数与输入不一致。
+// 此时无法把译文和原句对齐，TranslateBatch 会回退到逐句翻译。
+var errTranslationLengthMismatch = errors.New("译文条数不匹配")
+
+// TranslateBatch 一次性翻译一组句子，返回与输入等长、顺序一致的译文。
+// 用 JSON 数组收发，便于模型稳定对齐句序；整批结果进 AI 缓存，重复调用不重复计费。
+// 模型偶尔漏译或合并句子导致条数不齐，此时无法对齐，回退逐句翻译兜底。
+func (s *AIService) TranslateBatch(texts []string) ([]string, error) {
+	if len(texts) == 0 {
+		return nil, nil
+	}
+	out, err := s.translateBatchOnce(texts)
+	if err == nil {
+		return out, nil
+	}
+	if !errors.Is(err, errTranslationLengthMismatch) {
+		return nil, err
+	}
+	// 单句请求天然 1:1，不会出现条数错位；个别句子仍失败时保留原文，
+	// 保证整批等长返回，不让整个窗口的翻译作废。
+	out = make([]string, len(texts))
+	for i, text := range texts {
+		one, oneErr := s.translateBatchOnce([]string{text})
+		if oneErr != nil || len(one) == 0 {
+			out[i] = text
+			continue
+		}
+		out[i] = one[0]
+	}
+	return out, nil
+}
+
+// translateBatchOnce 执行一次批量翻译请求（含缓存读写）。
+// 条数不一致时返回 errTranslationLengthMismatch，由 TranslateBatch 决定是否回退。
+func (s *AIService) translateBatchOnce(texts []string) ([]string, error) {
+	client, cfg, err := s.client()
+	if err != nil {
+		return nil, err
+	}
+
+	in, err := json.Marshal(texts)
+	if err != nil {
+		return nil, err
+	}
+	key := aiCacheKey(aiKindTranslateBatch, cfg.Model, string(in), aiBatchPromptVersion)
+	if cached, ok := aiCacheGet(key); ok {
+		var out []string
+		if err := json.Unmarshal([]byte(cached), &out); err == nil && len(out) == len(texts) {
+			return out, nil
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+	resp, err := client.CreateChatCompletion(ctx, openai.ChatCompletionRequest{
+		Model: cfg.Model,
+		Messages: []openai.ChatCompletionMessage{
+			{Role: openai.ChatMessageRoleSystem, Content: aiTranslateBatchSystemPrompt},
+			{Role: openai.ChatMessageRoleUser, Content: string(in)},
+		},
+		Temperature: 0.2,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(resp.Choices) == 0 {
+		return nil, errors.New("模型返回空内容")
+	}
+
+	content := stripJSONFence(resp.Choices[0].Message.Content)
+	var out []string
+	if err := json.Unmarshal([]byte(content), &out); err != nil {
+		return nil, fmt.Errorf("解析译文失败：%w", err)
+	}
+	if len(out) != len(texts) {
+		return nil, fmt.Errorf("%w：期望 %d，实际 %d", errTranslationLengthMismatch, len(texts), len(out))
+	}
+	aiCachePut(key, aiKindTranslateBatch, cfg.Model, string(in), content)
+	return out, nil
+}
 
 // TranslateStream 翻译句子。命中缓存时直接返回译文；否则异步流式推送
 // ai:translate:chunk → ai:translate:done 事件，方法本身立即返回。
