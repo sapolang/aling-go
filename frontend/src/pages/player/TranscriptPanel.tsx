@@ -125,13 +125,16 @@ export default function TranscriptPanel({
     [subtitles, displayMode],
   )
 
+  // 字幕是否已有中文行：点「中」时据此决定是否自动触发整份翻译
+  const hasChinese = useMemo(
+    () => subtitles.some((s) => filterSubtitleText(s.text, 'zh')),
+    [subtitles],
+  )
+
   // 「全部」与「仅英文」结果相同，说明这份字幕没有翻译行，给个提示避免误以为功能失灵
   const noTranslation = useMemo(
-    () =>
-      displayMode === 'all' &&
-      subtitles.length > 0 &&
-      !subtitles.some((s) => filterSubtitleText(s.text, 'zh')),
-    [displayMode, subtitles],
+    () => displayMode === 'all' && subtitles.length > 0 && !hasChinese,
+    [displayMode, subtitles.length, hasChinese],
   )
 
   // 当前循环区间覆盖的字幕行，用于在列表中持续高亮
@@ -280,7 +283,13 @@ export default function TranscriptPanel({
                 className={displayMode === m ? 'is-active' : ''}
                 title={title}
                 aria-pressed={displayMode === m}
-                onClick={() => usePlayerStore.getState().setSubtitleDisplayMode(m)}
+                onClick={() => {
+                  usePlayerStore.getState().setSubtitleDisplayMode(m)
+                  // 点「中」但字幕还没有中文时，自动触发整份翻译；翻译中或有中文则不重复触发
+                  if (m === 'zh' && subtitles.length > 0 && !hasChinese && !translating) {
+                    onTranslateAll()
+                  }
+                }}
               >
                 {label}
               </button>
