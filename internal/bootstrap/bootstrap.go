@@ -123,6 +123,9 @@ func registerServices(app *application.App, dataDir string, store *config.Store,
 	mediaSvc.SetBilibiliAuth(feedSvc.GetBilibiliCookie, feedSvc.HTTPClient)
 	// 粘贴频道链接时复用已有的链接转 RSS 能力
 	mediaSvc.SetRSSConverter(platformSvc.ConvertToRSS)
+	aiSvc := system.NewAIService(app, store)
+	// 整份字幕翻译复用 AI 服务与字幕缓存
+	subtitleTranslateSvc := content.NewSubtitleTranslateService(librarySvc, platformSvc, aiSvc)
 	services := []application.Service{
 		application.NewService(study.NewWordService(app)),
 		application.NewService(study.NewDictService(app)),
@@ -141,7 +144,8 @@ func registerServices(app *application.App, dataDir string, store *config.Store,
 		application.NewService(system.NewPlatformService(app, version)),
 		application.NewService(system.NewBackupService(app, dataDir)),
 		application.NewService(system.NewUpdateService(app, version)),
-		application.NewService(system.NewAIService(app, store)),
+		application.NewService(aiSvc),
+		application.NewService(subtitleTranslateSvc),
 	}
 	for _, svc := range services {
 		app.RegisterService(svc)
