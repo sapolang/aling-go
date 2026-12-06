@@ -520,8 +520,8 @@ export default function PlayerPage() {
         usePlayerStore.getState().setSubtitles(res.items)
         showToast(`字幕翻译完成（${res.count - res.skipped} 句）`, 'success')
       }
-    } catch {
-      showToast('字幕翻译失败，请检查 AI 配置后重试', 'error')
+    } catch (err) {
+      showToast(`字幕翻译失败：${err instanceof Error ? err.message : String(err)}`, 'error')
     } finally {
       setTranslating(false)
     }
@@ -620,11 +620,7 @@ export default function PlayerPage() {
                   }}
                 >
                   <Captions />
-                  <span>
-                    {subtitleDisplayMode === 'off'
-                      ? '字幕已隐藏'
-                      : `字幕 · ${SUBTITLE_MODE_LABELS[subtitleDisplayMode]}`}
-                  </span>
+                  <span>字幕 · {SUBTITLE_MODE_LABELS[subtitleDisplayMode]}</span>
                 </button>
                 {subtitleMenuOpen && (
                   <div

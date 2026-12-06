@@ -23,10 +23,9 @@ export const SUBTITLE_MODE_LABELS: Record<SubtitleDisplayMode, string> = {
   all: '全部',
   en: '仅英文',
   zh: '仅中文',
-  off: '隐藏',
 }
 
-export const SUBTITLE_MODES: SubtitleDisplayMode[] = ['all', 'en', 'zh', 'off']
+export const SUBTITLE_MODES: SubtitleDisplayMode[] = ['all', 'en', 'zh']
 
 // 播放页来源页面名称，用于返回按钮的可读提示
 export const ROUTE_LABELS: Record<string, string> = {
@@ -44,10 +43,8 @@ export const ROUTE_LABELS: Record<string, string> = {
 // 匹配 CJK 表意文字、假名、谚文及全角标点，用于区分中/英字幕行
 const CJK_RE = /[\u2e80-\u9fff\uf900-\ufaff\u3000-\u303f\u3040-\u30ff\uac00-\ud7af]/
 
-// 按显示模式过滤字幕文本行；off 模式返回空文本以隐藏所有字幕
+// 按显示模式过滤字幕文本行
 export function filterSubtitleText(text: string, mode: SubtitleDisplayMode): string {
-  // off 表示隐藏字幕：返回空文本，画面浮层、面板列表和 mini 条都不显示
-  if (mode === 'off') return ''
   if (mode === 'all') return text
   return text
     .split('\n')

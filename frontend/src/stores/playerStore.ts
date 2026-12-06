@@ -98,10 +98,17 @@ export interface BiliPartItem {
   duration: number
 }
 
-// 字幕显示模式：all=全部（双语）、en=仅英文、zh=仅中文、off=隐藏悬浮字幕
-export type SubtitleDisplayMode = 'all' | 'en' | 'zh' | 'off'
+// 字幕显示模式：all=全部（双语）、en=仅英文、zh=仅中文
+export type SubtitleDisplayMode = 'all' | 'en' | 'zh'
 
 const SUBTITLE_MODE_KEY = 'aling.subtitleDisplayMode'
+
+// 兼容旧版本存下的 off：移除隐藏模式后回退到默认「全部」
+const loadSubtitleDisplayMode = (): SubtitleDisplayMode => {
+  if (typeof localStorage === 'undefined') return 'all'
+  const saved = localStorage.getItem(SUBTITLE_MODE_KEY)
+  return saved === 'en' || saved === 'zh' ? saved : 'all'
+}
 
 interface PlayerStore {
   filePath: string | null
@@ -238,10 +245,7 @@ export const usePlayerStore = create<PlayerStore>((set) => ({
   autoPause: typeof localStorage !== 'undefined' && localStorage.getItem(AUTO_PAUSE_KEY) === '1',
   // 默认关闭：悬停即暂停会打断浏览字幕的节奏。显式开启过（'1'）才沿用用户偏好。
   hoverPause: typeof localStorage !== 'undefined' && localStorage.getItem(HOVER_PAUSE_KEY) === '1',
-  subtitleDisplayMode:
-    (typeof localStorage !== 'undefined' &&
-      (localStorage.getItem(SUBTITLE_MODE_KEY) as SubtitleDisplayMode)) ||
-    'all',
+  subtitleDisplayMode: loadSubtitleDisplayMode(),
   volume: loadVolume(),
   muted: typeof localStorage !== 'undefined' && localStorage.getItem(MUTED_KEY) === '1',
   subtitleFontScale: loadFontScale(),
