@@ -643,6 +643,18 @@ export default function PlayerPage() {
                         onClick={() => {
                           usePlayerStore.getState().setSubtitleDisplayMode(mode)
                           setSubtitleMenuOpen(false)
+                          // 选「中」但字幕还没有中文时，自动触发整份翻译；翻译中或有中文则不重复触发
+                          const hasChinese = subtitles.some(
+                            (s) => filterSubtitleText(s.text, 'zh').length > 0,
+                          )
+                          if (
+                            mode === 'zh' &&
+                            subtitles.length > 0 &&
+                            !hasChinese &&
+                            !translating
+                          ) {
+                            void translateAll()
+                          }
                         }}
                       >
                         <span className="flex w-4 justify-center">

@@ -18,19 +18,12 @@ import {
   RotateCcw,
   X as XIcon,
 } from 'lucide-react'
-import { usePlayerStore, type SubtitleDisplayMode } from '@/stores/playerStore'
+import { usePlayerStore } from '@/stores/playerStore'
 import { useShortcutHints } from '@/stores/shortcutStore'
 import type { SubtitleCue, SubtitleListHandle } from '@/components/SubtitleList'
 import SubtitleList from '@/components/SubtitleList'
 import { showPlayerHud } from '@/components/PlayerHud'
 import { filterSubtitleText } from './constants'
-
-const MODE_OPTIONS: [SubtitleDisplayMode, string, string][] = [
-  ['all', '全部', '显示原文与翻译'],
-  ['en', '英', '仅显示英文'],
-  ['zh', '中', '仅显示中文'],
-  ['off', '关', '隐藏字幕'],
-]
 
 interface TranscriptPanelProps {
   listRef: RefObject<SubtitleListHandle>
@@ -276,25 +269,6 @@ export default function TranscriptPanel({
           )}
         </div>
         <div className="pp-transcript-tools">
-          <div className="pp-mode-seg" role="group" aria-label="字幕显示模式">
-            {MODE_OPTIONS.map(([m, label, title]) => (
-              <button
-                key={m}
-                className={displayMode === m ? 'is-active' : ''}
-                title={title}
-                aria-pressed={displayMode === m}
-                onClick={() => {
-                  usePlayerStore.getState().setSubtitleDisplayMode(m)
-                  // 点「中」但字幕还没有中文时，自动触发整份翻译；翻译中或有中文则不重复触发
-                  if (m === 'zh' && subtitles.length > 0 && !hasChinese && !translating) {
-                    onTranslateAll()
-                  }
-                }}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
           {!autoFollow && (
             <button className="pp-text-btn" onClick={resumeFollow}>
               回到当前句
