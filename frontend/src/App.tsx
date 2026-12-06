@@ -72,7 +72,6 @@ function AppContent() {
   useEffect(() => {
     let cancelled = false
     if (!isSmallRoute) {
-      setLayoutSettled(false)
       ;(async () => {
         try {
           const [size, screen] = await Promise.all([
@@ -86,11 +85,13 @@ function AppContent() {
             const closeEnough =
               Math.abs(size.width - wa.Width) < 20 && Math.abs(size.height - wa.Height) < 20
             if (!closeEnough) {
+              // 只有确实要调整窗口尺寸时才盖遮罩，避免铺满状态下切 tab 白闪
+              if (!cancelled) setLayoutSettled(false)
               await Window.SetSize(wa.Width, wa.Height)
               await Window.SetPosition(wa.X, wa.Y)
+              await waitForResizeSettle()
             }
           }
-          await waitForResizeSettle()
         } catch {
           // 取屏或设置失败时直接展示，不阻塞路由切换
         } finally {
@@ -100,6 +101,8 @@ function AppContent() {
     }
     return () => {
       cancelled = true
+      // 路由切换时复位，避免上次被中断的 resize 留下未收起的遮罩
+      setLayoutSettled(true)
     }
   }, [isSmallRoute])
 
