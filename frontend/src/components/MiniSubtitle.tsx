@@ -12,7 +12,7 @@ export function MiniSubtitle() {
   const subtitleOffset = usePlayerStore((s) => s.subtitleOffset)
   const displayMode = usePlayerStore((s) => s.subtitleDisplayMode)
 
-  // 播放页的 off 只隐藏画面上的悬浮字幕（如视频自带烧录字幕时），mini 条仍显示当前句
+  // 隐藏字幕（off）时 filterSubtitleText 返回空文本，mini 条也不显示当前句
   if (subtitles.length === 0) return null
   const idx = findCueIndexAt(subtitles, played - subtitleOffset)
   if (idx < 0) return null

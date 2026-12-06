@@ -44,9 +44,11 @@ export const ROUTE_LABELS: Record<string, string> = {
 // 匹配 CJK 表意文字、假名、谚文及全角标点，用于区分中/英字幕行
 const CJK_RE = /[\u2e80-\u9fff\uf900-\ufaff\u3000-\u303f\u3040-\u30ff\uac00-\ud7af]/
 
-// 按显示模式过滤字幕文本行；off 模式在悬浮层隐藏，列表仍显示全文
+// 按显示模式过滤字幕文本行；off 模式返回空文本以隐藏所有字幕
 export function filterSubtitleText(text: string, mode: SubtitleDisplayMode): string {
-  if (mode === 'all' || mode === 'off') return text
+  // off 表示隐藏字幕：返回空文本，画面浮层、面板列表和 mini 条都不显示
+  if (mode === 'off') return ''
+  if (mode === 'all') return text
   return text
     .split('\n')
     .filter((line) => (mode === 'zh' ? CJK_RE.test(line) : !CJK_RE.test(line)))
