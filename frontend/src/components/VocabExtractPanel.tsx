@@ -23,6 +23,8 @@ interface VocabExtractPanelProps {
   title?: string
   /** 成功加入生词库后的回调 */
   onAdded?: (count: number) => void
+  /** 触发按钮额外样式，用于适配各页面工具栏高度 */
+  className?: string
 }
 
 function CandidateRow({
@@ -85,6 +87,7 @@ export function VocabExtractPanel({
   sourceKey,
   title = '整理生词 / 表达',
   onAdded,
+  className,
 }: VocabExtractPanelProps) {
   const { candidates, extract, addSelected, progress, loading, error, reset } = useVocabExtraction()
   const [open, setOpen] = useState(false)
@@ -194,7 +197,13 @@ export function VocabExtractPanel({
 
   return (
     <>
-      <Button variant="outline" size="sm" onClick={() => void start()} disabled={loading}>
+      <Button
+        variant="outline"
+        size="sm"
+        className={className}
+        onClick={() => void start()}
+        disabled={loading}
+      >
         {loading ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : null}
         {loading ? '正在整理…' : title}
       </Button>

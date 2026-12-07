@@ -29,6 +29,7 @@ import {
 import { PdfPageView } from '@/components/PdfPageView'
 import ArticleAIPanel, { type ArticleAIPanelTarget } from '@/components/ArticleAIPanel'
 import ListeningStage from '@/components/ListeningStage'
+import { VocabExtractPanel } from '@/components/VocabExtractPanel'
 import WordHoverCard from '@/components/WordHoverCard'
 import WordLookupModal from '@/components/WordLookupModal'
 import { showToast } from '@/components/feedback'
@@ -475,6 +476,14 @@ export default function PdfListenPlayer() {
         </div>
 
         <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
+          {listenSentences.length > 0 && (
+            <VocabExtractPanel
+              sentences={listenSentences.map((item) => item.text)}
+              sourceKey={path}
+              title="整理生词"
+              className="h-8 text-xs"
+            />
+          )}
           <Button
             variant="ghost"
             size="sm"
