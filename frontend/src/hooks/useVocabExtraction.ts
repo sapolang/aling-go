@@ -239,27 +239,21 @@ export function useVocabExtraction() {
 
       const tag = tagFromSourceKey(sourceKeyRef.current)
       const today = new Date().toISOString().split('T')[0]
-      let added = 0
-      for (const c of list) {
-        try {
-          await store.addWord({
-            word: c.word,
-            definition: c.meaning,
-            phonetic: '',
-            example: c.example,
-            tags: tag,
-            level: 1,
-            next_review: today,
-            repetitions: 0,
-            efactor: 2.5,
-            interval: 0,
-          })
-          added += 1
-        } catch {
-          // 单个词入库失败不影响其余候选
-        }
-      }
-      // addWord 内部的刷新不等待，这里确保词库列表已更新
+      // 一次批量入库，避免逐条写入时每条都触发词库全量刷新
+      const added = await window.api.addWordsBatch(
+        list.map((c) => ({
+          word: c.word,
+          definition: c.meaning,
+          phonetic: '',
+          example: c.example,
+          tags: tag,
+          level: 1,
+          next_review: today,
+          repetitions: 0,
+          efactor: 2.5,
+          interval: 0,
+        })),
+      )
       await useWordStore.getState().loadWords()
       return added
     },

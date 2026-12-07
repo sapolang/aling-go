@@ -38,6 +38,8 @@ const CATEGORY_LABELS: Record<VocabCategory, string> = {
   phrase: '常用表达与固定短语',
 }
 
+const EMPTY_DESELECTED: ReadonlySet<string> = new Set()
+
 function CandidateRow({
   candidate,
   checked,
@@ -118,18 +120,9 @@ export function VocabExtractPanel({
     added: number
     error: string | null
   }>(() => ({ sourceKey, added: 0, error: null }))
-  const [lastSourceKey, setLastSourceKey] = useState(sourceKey)
   const openRef = useRef(false)
   const sentencesRef = useRef(sentences)
   const extractRef = useRef(extract)
-
-  // 切换材料时在渲染期重置勾选与加入结果（React 推荐的 props 变化调整 state 方式），
-  // 避免 A→B→A 时把旧材料的勾选和「已加入」状态带回来
-  if (lastSourceKey !== sourceKey) {
-    setLastSourceKey(sourceKey)
-    setSelection({ sourceKey, deselected: new Set() })
-    setAddResult({ sourceKey, added: 0, error: null })
-  }
 
   useEffect(() => {
     sentencesRef.current = sentences
@@ -141,9 +134,13 @@ export function VocabExtractPanel({
     openRef.current = open
   }, [open])
 
-  const deselected = selection.deselected
-  const added = addResult.added
-  const addError = addResult.error
+  // 材料切换时 state 里的旧 sourceKey 自然失配，直接按初始值渲染，
+  // 不在 render 期 setState（StrictMode 下会 double-invoke）。
+  const currentSelection = selection.sourceKey === sourceKey ? selection : null
+  const currentAddResult = addResult.sourceKey === sourceKey ? addResult : null
+  const deselected = currentSelection?.deselected ?? EMPTY_DESELECTED
+  const added = currentAddResult?.added ?? 0
+  const addError = currentAddResult?.error ?? null
 
   const resetLocal = useCallback(() => {
     setSelection({ sourceKey, deselected: new Set() })

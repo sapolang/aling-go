@@ -82,7 +82,9 @@ INSERT OR IGNORE INTO words (word, definition, phonetic, example, tags, level, n
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 -- name: AddWordsBatch :execrows
-INSERT OR IGNORE INTO words (word, definition, phonetic) VALUES (?, ?, ?);
+INSERT OR IGNORE INTO words (word, definition, phonetic, example, tags, level, next_review,
+                             repetitions, efactor, interval)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 -- name: AddDictWord :execrows
 INSERT OR IGNORE INTO words (word, definition, phonetic, tags) VALUES (?, ?, ?, ?);

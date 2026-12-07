@@ -20,12 +20,6 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// 测试里始终启用缓存，覆盖缓存读写路径；应用运行时由 aiCacheEnabled 控制。
-func TestMain(m *testing.M) {
-	aiCacheEnabled = true
-	m.Run()
-}
-
 // setupAITestDB 准备一份带 AI 缓存表的内存库，避免 TranslateBatch 读写缓存时 panic。
 func setupAITestDB(t *testing.T) *sql.DB {
 	t.Helper()

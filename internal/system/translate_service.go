@@ -427,9 +427,6 @@ func (s *AIService) TestAIConnection() AITestResult {
 
 // --- 缓存 ---
 
-// aiCacheEnabled 是 AI 缓存总开关。关闭时跳过读写，每次都真实请求模型，便于测量耗时。
-var aiCacheEnabled = true
-
 func aiCacheKey(kind, model, text, extra string) string {
 	raw := strings.Join([]string{kind, aiPromptVersion, model, extra, text}, "\x00")
 	sum := sha256.Sum256([]byte(raw))
@@ -442,9 +439,6 @@ func aiQueries() *userdb.Queries {
 }
 
 func aiCacheGet(key string) (string, bool) {
-	if !aiCacheEnabled {
-		return "", false
-	}
 	target, err := aiQueries().GetAICache(context.Background(), key)
 	if err != nil || target == "" {
 		return "", false
@@ -453,9 +447,6 @@ func aiCacheGet(key string) (string, bool) {
 }
 
 func aiCachePut(key, kind, model, source, target string) {
-	if !aiCacheEnabled {
-		return
-	}
 	_ = aiQueries().PutAICache(context.Background(), userdb.PutAICacheParams{
 		Hash:   key,
 		Kind:   kind,

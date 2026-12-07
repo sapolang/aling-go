@@ -343,7 +343,15 @@ export interface ElectronAPI {
   getTypingRecords: (articleId: number) => Promise<TypingRecord[]>
   saveTypingRecord: (record: Omit<TypingRecord, 'id' | 'createdAt'>) => Promise<void>
   getAllTypingProgress: () => Promise<TypingProgress[]>
-  addWordsBatch: (words: Pick<Word, 'word' | 'definition' | 'phonetic'>[]) => Promise<number>
+  addWordsBatch: (
+    words: (Pick<Word, 'word' | 'definition' | 'phonetic'> &
+      Partial<
+        Pick<
+          Word,
+          'example' | 'tags' | 'level' | 'next_review' | 'repetitions' | 'efactor' | 'interval'
+        >
+      >)[],
+  ) => Promise<number>
 
   // Podcast feeds
   feedList: () => Promise<FeedListResult>
