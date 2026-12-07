@@ -281,14 +281,35 @@ func dbLearningStats() LearningStats {
 	return stats
 }
 
-// dbAddWordsBatch 供文章页等场景批量快速加入生词（只写词/释义/音标）。
+// dbAddWordsBatch 一次调用批量写入多词，供文章页、生词整理等场景快速入库。
+// 零值字段补上与单条入库一致的默认值，避免只传词/释义时写下 level=0、efactor=0。
 func dbAddWordsBatch(words []Word) int {
 	count := 0
+	today := time.Now().Format("2006-01-02")
 	for _, w := range words {
+		level := w.Level
+		if level <= 0 {
+			level = 1
+		}
+		efactor := w.EFactor
+		if efactor <= 0 {
+			efactor = 2.5
+		}
+		nextReview := w.NextReview
+		if nextReview == "" {
+			nextReview = today
+		}
 		n, err := queries().AddWordsBatch(context.Background(), userdb.AddWordsBatchParams{
-			Word:       w.Word,
-			Definition: w.Definition,
-			Phonetic:   w.Phonetic,
+			Word:        w.Word,
+			Definition:  w.Definition,
+			Phonetic:    w.Phonetic,
+			Example:     w.Example,
+			Tags:        w.Tags,
+			Level:       level,
+			NextReview:  nextReview,
+			Repetitions: w.Repetitions,
+			Efactor:     efactor,
+			Interval:    w.Interval,
 		})
 		if err != nil {
 			continue

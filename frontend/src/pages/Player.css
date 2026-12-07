@@ -1384,6 +1384,21 @@
   gap: 4px;
 }
 
+/* 字幕工具栏里的生词整理入口：沿用面板按钮高度与配色 */
+.pp-vocab-entry button {
+  height: 26px;
+  padding: 0 9px;
+  font-size: var(--pp-text-sm);
+  color: var(--pp-muted);
+  border-color: var(--pp-line);
+  background: transparent;
+}
+
+.pp-vocab-entry button:hover:not(:disabled) {
+  color: var(--pp-ink);
+  background: var(--pp-hover);
+}
+
 .pp-text-btn {
   height: 26px;
   padding: 0 9px;

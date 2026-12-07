@@ -148,13 +148,32 @@ func TestAddWordsBatch(t *testing.T) {
 	setupTestDB(t)
 
 	added := dbAddWordsBatch([]Word{
-		{Word: "alpha", Definition: "第一个"},
+		{
+			Word: "alpha", Definition: "第一个", Phonetic: "/ˈælfə/",
+			Example: "alpha example", Tags: "来源", Level: 2,
+			NextReview: "2030-01-02", Repetitions: 1, EFactor: 2.7, Interval: 3,
+		},
 		{Word: "beta", Phonetic: "/ˈbiːtə/"},
 	})
 	if added != 2 {
 		t.Fatalf("dbAddWordsBatch = %d, want 2", added)
 	}
-	if got := dbWordsList(); len(got) != 2 {
+	got := dbWordsList()
+	if len(got) != 2 {
 		t.Fatalf("dbWordsList len = %d, want 2", len(got))
+	}
+	byWord := map[string]Word{}
+	for _, w := range got {
+		byWord[w.Word] = w
+	}
+	alpha := byWord["alpha"]
+	if alpha.Example != "alpha example" || alpha.Tags != "来源" || alpha.Level != 2 ||
+		alpha.NextReview != "2030-01-02" || alpha.Repetitions != 1 || alpha.EFactor != 2.7 || alpha.Interval != 3 {
+		t.Fatalf("alpha fields not persisted: %+v", alpha)
+	}
+	// 只传词/音标时补上与单条入库一致的默认值
+	beta := byWord["beta"]
+	if beta.Level != 1 || beta.EFactor != 2.5 || beta.NextReview == "" {
+		t.Fatalf("beta defaults not applied: %+v", beta)
 	}
 }

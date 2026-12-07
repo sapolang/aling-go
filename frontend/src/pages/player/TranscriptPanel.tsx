@@ -23,6 +23,7 @@ import { useShortcutHints } from '@/stores/shortcutStore'
 import type { SubtitleCue, SubtitleListHandle } from '@/components/SubtitleList'
 import SubtitleList from '@/components/SubtitleList'
 import { showPlayerHud } from '@/components/PlayerHud'
+import { VocabExtractPanel } from '@/components/VocabExtractPanel'
 import { filterSubtitleText } from './constants'
 
 interface TranscriptPanelProps {
@@ -101,6 +102,7 @@ export default function TranscriptPanel({
   const loopStart = usePlayerStore((s) => s.loopStart)
   const loopEnd = usePlayerStore((s) => s.loopEnd)
   const mediaPath = usePlayerStore((s) => s.filePath)
+  const historyKey = usePlayerStore((s) => s.historyKey)
   const subtitlePath = usePlayerStore((s) => s.subtitlePath)
   // 字幕源标识：切文件或导入新字幕时才变，流式追加不会变
   const subtitleSourceKey = `${mediaPath ?? ''}|${subtitlePath ?? ''}`
@@ -277,6 +279,15 @@ export default function TranscriptPanel({
           )}
         </div>
         <div className="pp-transcript-tools">
+          {subtitles.length > 0 && (
+            <div className="pp-vocab-entry">
+              <VocabExtractPanel
+                sentences={subtitles.map((s) => s.text)}
+                sourceKey={historyKey || mediaPath || ''}
+                title="整理生词"
+              />
+            </div>
+          )}
           {!autoFollow && (
             <button className="pp-text-btn" onClick={resumeFollow}>
               回到当前句

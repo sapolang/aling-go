@@ -103,17 +103,37 @@ func (q *Queries) AddWord(ctx context.Context, arg AddWordParams) (int, error) {
 }
 
 const addWordsBatch = `-- name: AddWordsBatch :execrows
-INSERT OR IGNORE INTO words (word, definition, phonetic) VALUES (?, ?, ?)
+INSERT OR IGNORE INTO words (word, definition, phonetic, example, tags, level, next_review,
+                             repetitions, efactor, interval)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `
 
 type AddWordsBatchParams struct {
-	Word       string
-	Definition string
-	Phonetic   string
+	Word        string
+	Definition  string
+	Phonetic    string
+	Example     string
+	Tags        string
+	Level       int
+	NextReview  string
+	Repetitions int
+	Efactor     float64
+	Interval    int
 }
 
 func (q *Queries) AddWordsBatch(ctx context.Context, arg AddWordsBatchParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, addWordsBatch, arg.Word, arg.Definition, arg.Phonetic)
+	result, err := q.db.ExecContext(ctx, addWordsBatch,
+		arg.Word,
+		arg.Definition,
+		arg.Phonetic,
+		arg.Example,
+		arg.Tags,
+		arg.Level,
+		arg.NextReview,
+		arg.Repetitions,
+		arg.Efactor,
+		arg.Interval,
+	)
 	if err != nil {
 		return 0, err
 	}
