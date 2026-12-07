@@ -1,6 +1,7 @@
 package system
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -8,7 +9,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -29,8 +32,8 @@ const (
 	aiPromptVersion = "v1"
 	// 批量字幕翻译单独的版本：改 batch prompt 只让批量缓存失效，不影响单句翻译与解释
 	aiBatchPromptVersion = "v2"
-	defaultAIBaseURL     = "https://api.deepseek.com/v1"
-	defaultAIModel       = "deepseek-chat"
+	defaultAIBaseURL     = "https://api.deepseek.com"
+	defaultAIModel       = "deepseek-flash"
 	// SubtitleTranslateBatchSize 整份字幕翻译每批句数：一次请求翻多句，兼顾 context 长度与请求次数。
 	SubtitleTranslateBatchSize = 30
 )
@@ -66,6 +69,13 @@ func maskAPIKey(key string) string {
 type AITestResult struct {
 	OK      bool   `json:"ok"`
 	Message string `json:"message"`
+}
+
+// AIModelListResult 从服务端拉取到的可用模型列表
+type AIModelListResult struct {
+	OK     bool     `json:"ok"`
+	Models []string `json:"models"`
+	Error  string   `json:"error"`
 }
 
 // ActionResult 是只有成功/失败语义的通用结果
@@ -143,6 +153,14 @@ func (s *AIService) ServiceStartup(ctx context.Context, options application.Serv
 }
 func (s *AIService) ServiceShutdown() error { return nil }
 
+// logger 返回服务绑定的日志器；单测直接构造 AIService 时退回默认日志器。
+func (s *AIService) logger() *slog.Logger {
+	if s.app != nil && s.app.Logger != nil {
+		return s.app.Logger
+	}
+	return slog.Default()
+}
+
 // --- 配置 ---
 
 func (s *AIService) GetAIConfig() AIConfigView {
@@ -170,6 +188,61 @@ func (s *AIService) SetAIConfig(in AIConfig) ActionResult {
 	return ActionResult{OK: true}
 }
 
+// ListAIModels 从 OpenAI 兼容的 /models 端点拉取可用模型列表。
+// 用传入的 baseURL/key 请求，便于在保存到配置前先拉取；key 为空时沿用已保存的 Key。
+func (s *AIService) ListAIModels(in AIConfig) AIModelListResult {
+	baseURL := strings.TrimRight(strings.TrimSpace(in.BaseURL), "/")
+	if baseURL == "" {
+		s.mu.RLock()
+		baseURL = s.cfg.BaseURL
+		s.mu.RUnlock()
+	}
+	if baseURL == "" {
+		return AIModelListResult{Error: "请先填写接口地址"}
+	}
+	apiKey := strings.TrimSpace(in.APIKey)
+	if apiKey == "" || strings.Contains(apiKey, "***") {
+		s.mu.RLock()
+		apiKey = s.cfg.APIKey
+		s.mu.RUnlock()
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/models", nil)
+	if err != nil {
+		return AIModelListResult{Error: "请求地址无效：" + err.Error()}
+	}
+	if apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+apiKey)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return AIModelListResult{Error: "拉取模型失败：" + err.Error()}
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return AIModelListResult{Error: fmt.Sprintf("服务端返回 %d：%s", resp.StatusCode, strings.TrimSpace(string(body)))}
+	}
+
+	var payload struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		return AIModelListResult{Error: "解析模型列表失败：" + err.Error()}
+	}
+	models := make([]string, 0, len(payload.Data))
+	for _, item := range payload.Data {
+		if id := strings.TrimSpace(item.ID); id != "" {
+			models = append(models, id)
+		}
+	}
+	return AIModelListResult{OK: true, Models: models}
+}
+
 func (s *AIService) saveConfig() error {
 	cfg := s.cfg
 	if err := s.store.UpdateSettings(func(st *config.Settings) {
@@ -184,6 +257,130 @@ func (s *AIService) saveConfig() error {
 	})
 }
 
+// isDeepSeekBaseURL 判断当前是否接入 DeepSeek，用于隔离仅 DeepSeek 需要的请求参数。
+func isDeepSeekBaseURL(baseURL string) bool {
+	u, err := url.Parse(baseURL)
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	return host == "api.deepseek.com" || strings.HasSuffix(host, ".deepseek.com")
+}
+
+// deepSeekTransport 给 DeepSeek 的 chat/completions 请求补上 thinking=disabled。
+// DeepSeek V4 默认开启思考且 effort=high，生词抽取这类结构化任务不需要思考，
+// 开着只会更慢、还可能在输出里混入思考内容。go-openai 无对应字段，故在传输层注入。
+type deepSeekTransport struct {
+	base http.RoundTripper
+}
+
+func (t deepSeekTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Body != nil && req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/chat/completions") {
+		body, err := io.ReadAll(req.Body)
+		if err == nil {
+			var payload map[string]any
+			if json.Unmarshal(body, &payload) == nil {
+				payload["thinking"] = map[string]any{"type": "disabled"}
+				if patched, marshalErr := json.Marshal(payload); marshalErr == nil {
+					req.Body = io.NopCloser(bytes.NewReader(patched))
+					req.ContentLength = int64(len(patched))
+				}
+			}
+		}
+	}
+	return t.base.RoundTrip(req)
+}
+
+// --- 用量与费用 ---
+
+// deepSeekPrice 是每百万 token 的美元单价。定价见 https://api-docs.deepseek.com/quick_start/pricing
+type deepSeekPrice struct {
+	cacheHit, cacheMiss, output float64
+}
+
+// deepSeekPriceFor 返回模型在峰时/低谷的单价。
+func deepSeekPriceFor(model string, peak bool) (deepSeekPrice, bool) {
+	switch strings.ToLower(model) {
+	case "deepseek-flash", "deepseek-v4-flash", "deepseek-v4-flash-vision-exp":
+		if peak {
+			return deepSeekPrice{0.006, 0.3, 1.2}, true
+		}
+		return deepSeekPrice{0.003, 0.15, 0.6}, true
+	case "deepseek-v4-pro":
+		if peak {
+			return deepSeekPrice{0.044, 1.32, 3.96}, true
+		}
+		return deepSeekPrice{0.022, 0.66, 1.98}, true
+	}
+	return deepSeekPrice{}, false
+}
+
+// deepSeekPeak 判断峰时：UTC 工作日 01:00-04:00、06:00-10:00。
+// 官方还排除中国法定节假日，这里不内置节假日表，费用仅为估算。
+func deepSeekPeak(at time.Time) bool {
+	t := at.UTC()
+	if t.Weekday() == time.Saturday || t.Weekday() == time.Sunday {
+		return false
+	}
+	h := t.Hour()
+	return (h >= 1 && h < 4) || (h >= 6 && h < 10)
+}
+
+// aiEstimateCostUSD 估算单次请求的美元费用与计价档位。
+// 仅 DeepSeek 官方模型有公开单价；本地模型按 0 计费，"local" 表示不计价。
+func aiEstimateCostUSD(cfg AIConfig, usage openai.Usage, at time.Time) (float64, string) {
+	if !isDeepSeekBaseURL(cfg.BaseURL) {
+		return 0, "local"
+	}
+	peak := deepSeekPeak(at)
+	price, ok := deepSeekPriceFor(cfg.Model, peak)
+	if !ok {
+		return 0, "unpriced-model"
+	}
+	tier := "offpeak"
+	if peak {
+		tier = "peak"
+	}
+	cached := 0
+	if usage.PromptTokensDetails != nil {
+		cached = usage.PromptTokensDetails.CachedTokens
+	}
+	if cached > usage.PromptTokens {
+		cached = usage.PromptTokens
+	}
+	miss := usage.PromptTokens - cached
+	cost := float64(cached)/1e6*price.cacheHit +
+		float64(miss)/1e6*price.cacheMiss +
+		float64(usage.CompletionTokens)/1e6*price.output
+	return cost, tier
+}
+
+// usageOrZero 兼容流式响应最后一包才带 usage 的情况。
+func usageOrZero(u *openai.Usage) openai.Usage {
+	if u == nil {
+		return openai.Usage{}
+	}
+	return *u
+}
+
+// aiUsageFields 把一次模型调用的 token 用量和估算费用转成 slog 字段。
+func aiUsageFields(cfg AIConfig, usage openai.Usage) []any {
+	fields := []any{
+		"promptTokens", usage.PromptTokens,
+		"completionTokens", usage.CompletionTokens,
+		"totalTokens", usage.TotalTokens,
+	}
+	if usage.PromptTokensDetails != nil && usage.PromptTokensDetails.CachedTokens > 0 {
+		fields = append(fields, "cachedTokens", usage.PromptTokensDetails.CachedTokens)
+	}
+	if usage.CompletionTokensDetails != nil && usage.CompletionTokensDetails.ReasoningTokens > 0 {
+		fields = append(fields, "reasoningTokens", usage.CompletionTokensDetails.ReasoningTokens)
+	}
+	cost, tier := aiEstimateCostUSD(cfg, usage, time.Now())
+	fields = append(fields, "costUSD", fmt.Sprintf("%.6f", cost), "priceTier", tier)
+	return fields
+}
+
 func (s *AIService) client() (*openai.Client, AIConfig, error) {
 	s.mu.RLock()
 	cfg := s.cfg
@@ -193,7 +390,12 @@ func (s *AIService) client() (*openai.Client, AIConfig, error) {
 	}
 	c := openai.DefaultConfig(cfg.APIKey)
 	c.BaseURL = cfg.BaseURL
-	c.HTTPClient = &http.Client{Timeout: 90 * time.Second}
+	// 本地 Ollama 等模型首字响应可能较慢，放宽 HTTP 超时；单次调用仍有各自的 context 超时。
+	httpClient := &http.Client{Timeout: 180 * time.Second}
+	if isDeepSeekBaseURL(cfg.BaseURL) {
+		httpClient.Transport = deepSeekTransport{base: http.DefaultTransport}
+	}
+	c.HTTPClient = httpClient
 	return openai.NewClientWithConfig(c), cfg, nil
 }
 
@@ -351,6 +553,9 @@ func (s *AIService) translateBatchOnce(texts []string) ([]string, error) {
 	if len(out) != len(texts) {
 		return nil, fmt.Errorf("%w：期望 %d，实际 %d", errTranslationLengthMismatch, len(texts), len(out))
 	}
+	s.logger().Info("translate: 批量模型返回", append([]any{
+		"sentences", len(texts), "outputBytes", len(content),
+	}, aiUsageFields(cfg, resp.Usage)...)...)
 	aiCachePut(key, aiKindTranslateBatch, cfg.Model, string(in), content)
 	return out, nil
 }
@@ -395,9 +600,10 @@ func (s *AIService) streamTranslate(client *openai.Client, cfg AIConfig, text, c
 	})
 
 	stream, err := client.CreateChatCompletionStream(ctx, openai.ChatCompletionRequest{
-		Model:       cfg.Model,
-		Messages:    msgs,
-		Temperature: 0.2,
+		Model:         cfg.Model,
+		Messages:      msgs,
+		Temperature:   0.2,
+		StreamOptions: &openai.StreamOptions{IncludeUsage: true},
 	})
 	if err != nil {
 		s.app.Event.Emit("ai:translate:done", map[string]string{"reqId": reqID, "error": err.Error()})
@@ -406,6 +612,7 @@ func (s *AIService) streamTranslate(client *openai.Client, cfg AIConfig, text, c
 	defer func() { _ = stream.Close() }()
 
 	var b strings.Builder
+	var usage *openai.Usage
 	for {
 		resp, err := stream.Recv()
 		if errors.Is(err, io.EOF) {
@@ -416,6 +623,10 @@ func (s *AIService) streamTranslate(client *openai.Client, cfg AIConfig, text, c
 				"reqId": reqID, "text": b.String(), "error": err.Error(),
 			})
 			return
+		}
+		// 最后一包只有 usage、没有 choices，先记下来再跳过。
+		if resp.Usage != nil {
+			usage = resp.Usage
 		}
 		if len(resp.Choices) == 0 {
 			continue
@@ -433,6 +644,9 @@ func (s *AIService) streamTranslate(client *openai.Client, cfg AIConfig, text, c
 		s.app.Event.Emit("ai:translate:done", map[string]string{"reqId": reqID, "error": "模型返回空内容"})
 		return
 	}
+	s.logger().Info("translate: 流式模型返回", append([]any{
+		"outputBytes", len(result),
+	}, aiUsageFields(cfg, usageOrZero(usage))...)...)
 	aiCachePut(key, aiKindTranslate, cfg.Model, text, result)
 	s.app.Event.Emit("ai:translate:done", map[string]string{"reqId": reqID, "text": result})
 }
@@ -501,6 +715,9 @@ func (s *AIService) Explain(text, contextText string) AIExplainResult {
 	if err := json.Unmarshal([]byte(content), &data); err != nil {
 		return AIExplainResult{Error: "解析模型输出失败：" + err.Error()}
 	}
+	s.logger().Info("explain: 模型返回", append([]any{
+		"outputBytes", len(content),
+	}, aiUsageFields(cfg, resp.Usage)...)...)
 	aiCachePut(key, aiKindExplain, cfg.Model, text, content)
 	return AIExplainResult{OK: true, Data: &data}
 }
@@ -566,9 +783,10 @@ func (s *AIService) streamChat(client *openai.Client, cfg AIConfig, req AIChatRe
 	})
 
 	stream, err := client.CreateChatCompletionStream(ctx, openai.ChatCompletionRequest{
-		Model:       cfg.Model,
-		Messages:    msgs,
-		Temperature: 0.4,
+		Model:         cfg.Model,
+		Messages:      msgs,
+		Temperature:   0.4,
+		StreamOptions: &openai.StreamOptions{IncludeUsage: true},
 	})
 	if err != nil {
 		s.app.Event.Emit("ai:chat:done", map[string]string{"reqId": reqID, "error": err.Error()})
@@ -577,6 +795,7 @@ func (s *AIService) streamChat(client *openai.Client, cfg AIConfig, req AIChatRe
 	defer func() { _ = stream.Close() }()
 
 	var b strings.Builder
+	var usage *openai.Usage
 	for {
 		resp, err := stream.Recv()
 		if errors.Is(err, io.EOF) {
@@ -587,6 +806,9 @@ func (s *AIService) streamChat(client *openai.Client, cfg AIConfig, req AIChatRe
 				"reqId": reqID, "text": b.String(), "error": err.Error(),
 			})
 			return
+		}
+		if resp.Usage != nil {
+			usage = resp.Usage
 		}
 		if len(resp.Choices) == 0 {
 			continue
@@ -604,6 +826,9 @@ func (s *AIService) streamChat(client *openai.Client, cfg AIConfig, req AIChatRe
 		s.app.Event.Emit("ai:chat:done", map[string]string{"reqId": reqID, "error": "模型返回空内容"})
 		return
 	}
+	s.logger().Info("chat: 流式模型返回", append([]any{
+		"outputBytes", len(result),
+	}, aiUsageFields(cfg, usageOrZero(usage))...)...)
 	s.app.Event.Emit("ai:chat:done", map[string]string{"reqId": reqID, "text": result})
 }
 
