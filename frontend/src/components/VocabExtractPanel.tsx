@@ -91,14 +91,28 @@ export function VocabExtractPanel({
 }: VocabExtractPanelProps) {
   const { candidates, extract, addSelected, progress, loading, error, reset } = useVocabExtraction()
   const [open, setOpen] = useState(false)
-  const [selected, setSelected] = useState<Set<string>>(new Set())
+  // 记录「用户取消勾选」的 key，默认勾选即「不在 deselected 里」，无需 effect 批量勾选
+  const [selection, setSelection] = useState<{ sourceKey: string; deselected: Set<string> }>(
+    () => ({ sourceKey, deselected: new Set() }),
+  )
   const [adding, setAdding] = useState(false)
-  const [added, setAdded] = useState(0)
-  const [addError, setAddError] = useState<string | null>(null)
-  const autoSelectedRef = useRef<Set<string>>(new Set())
+  const [addResult, setAddResult] = useState<{
+    sourceKey: string
+    added: number
+    error: string | null
+  }>(() => ({ sourceKey, added: 0, error: null }))
+  const [lastSourceKey, setLastSourceKey] = useState(sourceKey)
   const openRef = useRef(false)
   const sentencesRef = useRef(sentences)
   const extractRef = useRef(extract)
+
+  // 切换材料时在渲染期重置勾选与加入结果（React 推荐的 props 变化调整 state 方式），
+  // 避免 A→B→A 时把旧材料的勾选和「已加入」状态带回来
+  if (lastSourceKey !== sourceKey) {
+    setLastSourceKey(sourceKey)
+    setSelection({ sourceKey, deselected: new Set() })
+    setAddResult({ sourceKey, added: 0, error: null })
+  }
 
   useEffect(() => {
     sentencesRef.current = sentences
@@ -110,83 +124,80 @@ export function VocabExtractPanel({
     openRef.current = open
   }, [open])
 
-  // 新候选默认勾选（每项只自动勾选一次，用户取消后不会被重新勾上）
-  useEffect(() => {
-    setSelected((prev) => {
-      let changed = false
-      const next = new Set(prev)
-      for (const c of candidates) {
-        if (c.inLibrary || c.count < 1 || autoSelectedRef.current.has(c.key)) continue
-        autoSelectedRef.current.add(c.key)
-        next.add(c.key)
-        changed = true
-      }
-      return changed ? next : prev
-    })
-  }, [candidates])
+  const deselected = selection.deselected
+  const added = addResult.added
+  const addError = addResult.error
 
-  // 面板打开时切换材料：作废旧结果并按新材料重新抽取
+  const resetLocal = useCallback(() => {
+    setSelection({ sourceKey, deselected: new Set() })
+    setAddResult({ sourceKey, added: 0, error: null })
+  }, [sourceKey])
+
+  // 面板打开时切换材料：按新材料重新抽取（hook 的 run 守卫会作废旧结果）
   useEffect(() => {
     if (!openRef.current) return
-    setSelected(new Set())
-    setAdded(0)
-    setAddError(null)
-    autoSelectedRef.current = new Set()
     void extractRef.current(sentencesRef.current, sourceKey)
   }, [sourceKey])
 
   const start = useCallback(async () => {
     setOpen(true)
-    setSelected(new Set())
-    setAdded(0)
-    setAddError(null)
-    autoSelectedRef.current = new Set()
+    resetLocal()
     await extractRef.current(sentencesRef.current, sourceKey)
-  }, [sourceKey])
+  }, [resetLocal, sourceKey])
 
   const handleOpenChange = useCallback(
     (next: boolean) => {
       setOpen(next)
       if (!next) {
         reset()
-        setSelected(new Set())
-        setAdded(0)
-        setAddError(null)
-        autoSelectedRef.current = new Set()
+        resetLocal()
       }
     },
-    [reset],
+    [reset, resetLocal],
   )
 
   const selectable = candidates.filter((c) => !c.inLibrary)
-  const selectedCount = selectable.filter((c) => selected.has(c.key)).length
+  const selectedCount = selectable.filter((c) => !deselected.has(c.key)).length
   const allSelected = selectable.length > 0 && selectedCount === selectable.length
 
-  const toggle = useCallback((key: string) => {
-    setSelected((prev) => {
-      const next = new Set(prev)
-      if (next.has(key)) next.delete(key)
-      else next.add(key)
-      return next
-    })
-  }, [])
+  const toggle = useCallback(
+    (key: string) => {
+      setSelection((prev) => {
+        const next = new Set(prev.deselected)
+        if (next.has(key)) next.delete(key)
+        else next.add(key)
+        return { sourceKey, deselected: next }
+      })
+    },
+    [sourceKey],
+  )
 
-  const selectAll = () => setSelected(new Set(selectable.map((c) => c.key)))
+  const selectAll = () => setSelection({ sourceKey, deselected: new Set() })
   const invert = () =>
-    setSelected(new Set(selectable.filter((c) => !selected.has(c.key)).map((c) => c.key)))
+    setSelection({
+      sourceKey,
+      deselected: new Set(selectable.filter((c) => !deselected.has(c.key)).map((c) => c.key)),
+    })
 
   const handleAdd = async () => {
-    const keys = selectable.filter((c) => selected.has(c.key)).map((c) => c.key)
+    const keys = selectable.filter((c) => !deselected.has(c.key)).map((c) => c.key)
     if (keys.length === 0) return
     setAdding(true)
-    setAddError(null)
+    setAddResult({ sourceKey, added: 0, error: null })
     try {
       const count = await addSelected(keys)
-      setAdded(count)
+      setAddResult({
+        sourceKey,
+        added: count,
+        error: count === 0 ? '所选词汇已在生词库中，没有新增。' : null,
+      })
       onAdded?.(count)
-      if (count === 0) setAddError('所选词汇已在生词库中，没有新增。')
     } catch (e) {
-      setAddError(e instanceof Error ? e.message : '加入生词库失败，请稍后重试')
+      setAddResult({
+        sourceKey,
+        added: 0,
+        error: e instanceof Error ? e.message : '加入生词库失败，请稍后重试',
+      })
     } finally {
       setAdding(false)
     }
@@ -253,7 +264,7 @@ export function VocabExtractPanel({
                   <CandidateRow
                     key={c.key}
                     candidate={c}
-                    checked={selected.has(c.key)}
+                    checked={!c.inLibrary && !deselected.has(c.key)}
                     onToggle={toggle}
                   />
                 ))}
