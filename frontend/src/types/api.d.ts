@@ -69,6 +69,7 @@ import type {
   AIExplainResult,
   AIStreamResult,
   AITestResult,
+  ExtractVocabResult,
   BackupResult,
   BackupStatus,
   UpdateInfo,
@@ -148,6 +149,7 @@ export type {
   AIExplainResult,
   AIStreamResult,
   AITestResult,
+  ExtractVocabResult,
   BackupResult,
   BackupStatus,
   UpdateInfo,
@@ -390,6 +392,8 @@ export interface ElectronAPI {
   aiTest: () => Promise<AITestResult>
   /** 批量把英文句子翻译成中文，返回与输入等长、顺序对应的译文 */
   aiTranslateBatch: (texts: string[]) => Promise<string[]>
+  /** 批量抽取英文句子中的生词与常用表达，返回与输入等长、顺序对应的候选 */
+  aiExtractVocab: (texts: string[]) => Promise<ExtractVocabResult>
   aiTranslateStream: (text: string, context: string, reqId: string) => Promise<AIStreamResult>
   aiExplain: (text: string, context: string) => Promise<AIExplainResult>
   aiChatStream: (req: AIChatRequest, reqId: string) => Promise<AIStreamResult>
