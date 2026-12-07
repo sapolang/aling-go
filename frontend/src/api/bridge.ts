@@ -159,11 +159,13 @@ import {
 import {
   GetAIConfig,
   SetAIConfig,
+  ListAIModels,
   TestAIConnection,
   TranslateBatch,
   TranslateStream,
   Explain,
   ChatStream,
+  ExtractVocab,
 } from '../../bindings/aling-go/internal/system/aiservice'
 
 import {
@@ -372,8 +374,11 @@ export function initBridge(): void {
 
     aiGetConfig: () => GetAIConfig(),
     aiSetConfig: (cfg: any) => SetAIConfig(cfg),
+    aiListModels: (cfg: any) => ListAIModels(cfg),
     aiTest: () => TestAIConnection(),
     aiTranslateBatch: (texts: string[]) => TranslateBatch(texts).then((out) => out ?? []),
+    aiExtractVocab: (texts: string[]) =>
+      ExtractVocab(texts).then((res) => res ?? { ok: false, error: '抽取失败', data: [] }),
     aiTranslateStream: (text: string, context: string, reqId: string) =>
       TranslateStream(text, context, reqId),
     aiExplain: (text: string, context: string) => Explain(text, context),

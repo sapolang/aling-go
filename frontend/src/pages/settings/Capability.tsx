@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { ComponentProps } from 'react'
-import { Download, Loader2 } from 'lucide-react'
+import { Check, Download, Loader2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { cn } from '@/lib/utils'
 import {
   Select,
   SelectContent,
@@ -14,9 +15,14 @@ import { showToast } from '@/components/feedback'
 import type { WhisperDownloadProgress } from '@/types/api'
 import { SettingsGroup, SettingsRow } from './primitives'
 
+// 设置页输入框聚焦时不用外扩 ring，避免在滚动容器里被裁掉左边框
+const inputFocusClass =
+  'focus-visible:border-primary/50 focus-visible:ring-0 focus-visible:ring-offset-0'
+
 function Field({
   id,
   label,
+  className,
   ...inputProps
 }: {
   id: string
@@ -27,7 +33,7 @@ function Field({
       <label htmlFor={id} className="text-sm font-medium">
         {label}
       </label>
-      <Input id={id} className="mt-1.5" {...inputProps} />
+      <Input id={id} className={cn('mt-1.5', className)} {...inputProps} />
     </div>
   )
 }
@@ -52,6 +58,22 @@ export default function SettingsCapability() {
   const [aiKey, setAiKey] = useState('')
   const [aiTesting, setAiTesting] = useState(false)
   const [aiTestMsg, setAiTestMsg] = useState<{ ok: boolean; message: string } | null>(null)
+  const [aiModels, setAiModels] = useState<string[]>([])
+  const [aiFetchingModels, setAiFetchingModels] = useState(false)
+  const [aiFetchMsg, setAiFetchMsg] = useState<{ ok: boolean; message: string } | null>(null)
+  // 记录上次成功拉取的配置签名，聚焦时配置变了才重新拉
+  const aiFetchedForRef = useRef('')
+  const aiModelWrapRef = useRef<HTMLDivElement>(null)
+  const [aiModelOpen, setAiModelOpen] = useState(false)
+
+  useEffect(() => {
+    if (!aiModelOpen) return
+    const onPointerDown = (e: PointerEvent) => {
+      if (!aiModelWrapRef.current?.contains(e.target as Node)) setAiModelOpen(false)
+    }
+    document.addEventListener('pointerdown', onPointerDown)
+    return () => document.removeEventListener('pointerdown', onPointerDown)
+  }, [aiModelOpen])
 
   useEffect(() => {
     window.api.whisperStatus().then((s: any) => {
@@ -105,6 +127,30 @@ export default function SettingsCapability() {
 
   // 输入框里的掩码原样提交时视为不修改，由后端保留原 Key
   const aiKeyInput = () => (aiKey.includes('***') ? '' : aiKey.trim())
+
+  const handleFetchModels = async () => {
+    setAiFetchingModels(true)
+    setAiFetchMsg(null)
+    const res = await window.api.aiListModels({
+      baseUrl: aiBaseURL,
+      model: aiModel,
+      apiKey: aiKeyInput(),
+    })
+    setAiFetchingModels(false)
+    if (!res.ok) {
+      setAiModels([])
+      setAiFetchMsg({ ok: false, message: res.error || '拉取模型失败' })
+      return
+    }
+    const models = res.models ?? []
+    setAiModels(models)
+    // 只在成功后记录，失败时再次聚焦仍会重试
+    aiFetchedForRef.current = `${aiBaseURL}::${aiKeyInput()}`
+    setAiFetchMsg({
+      ok: true,
+      message: models.length ? `拉到 ${models.length} 个模型，可直接选择` : '服务端未返回模型',
+    })
+  }
 
   const handleAISave = async () => {
     const res = await window.api.aiSetConfig({
@@ -237,22 +283,89 @@ export default function SettingsCapability() {
           <Field
             id="ai-base-url"
             label="接口地址"
+            className={inputFocusClass}
             value={aiBaseURL}
-            onChange={(e) => setAiBaseURL(e.target.value)}
-            placeholder="https://api.deepseek.com/v1"
+            onChange={(e) => {
+              setAiBaseURL(e.target.value)
+              setAiModels([])
+              setAiFetchMsg(null)
+              aiFetchedForRef.current = ''
+            }}
+            placeholder="https://api.deepseek.com"
           />
-          <Field
-            id="ai-model"
-            label="模型"
-            value={aiModel}
-            onChange={(e) => setAiModel(e.target.value)}
-            placeholder="deepseek-chat"
-          />
+          <div className="py-3 first:pt-4">
+            <label htmlFor="ai-model" className="text-sm font-medium">
+              模型
+            </label>
+            <div className="relative mt-1.5" ref={aiModelWrapRef}>
+              <Input
+                id="ai-model"
+                className={cn('w-full', inputFocusClass)}
+                value={aiModel}
+                onChange={(e) => setAiModel(e.target.value)}
+                onFocus={() => {
+                  setAiModelOpen(true)
+                  if (!aiBaseURL.trim() || aiFetchingModels) return
+                  const signature = `${aiBaseURL}::${aiKeyInput()}`
+                  if (aiFetchedForRef.current !== signature) handleFetchModels()
+                }}
+                placeholder="deepseek-flash"
+                autoComplete="off"
+              />
+              {aiModelOpen && (
+                <div className="absolute left-0 right-0 top-full z-50 mt-1 max-h-64 overflow-y-auto rounded-md border bg-popover p-1 text-popover-foreground shadow-md">
+                  {aiFetchingModels ? (
+                    <p className="px-2 py-1.5 text-sm text-muted-foreground">拉取中…</p>
+                  ) : aiModels.length ? (
+                    aiModels.map((model) => (
+                      <button
+                        key={model}
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => {
+                          setAiModel(model)
+                          setAiModelOpen(false)
+                        }}
+                        className={cn(
+                          'flex w-full cursor-default select-none items-center rounded-sm py-1.5 pl-8 pr-2 text-left text-sm outline-none hover:bg-accent hover:text-accent-foreground focus:bg-accent focus:text-accent-foreground',
+                          aiModel === model && 'bg-accent text-accent-foreground',
+                        )}
+                      >
+                        {aiModel === model && (
+                          <span className="absolute left-2 flex h-3.5 w-3.5 items-center justify-center">
+                            <Check className="h-4 w-4" />
+                          </span>
+                        )}
+                        {model}
+                      </button>
+                    ))
+                  ) : (
+                    <p className="px-2 py-1.5 text-sm text-muted-foreground">
+                      暂无可用模型，可直接输入
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
+            {aiFetchMsg && (
+              <p
+                className={`mt-1.5 text-xs ${aiFetchMsg.ok ? 'text-muted-foreground' : 'text-destructive'}`}
+              >
+                {aiFetchMsg.message}
+              </p>
+            )}
+          </div>
           <Field
             id="ai-api-key"
             label="API Key"
+            className={inputFocusClass}
             value={aiKey}
-            onChange={(e) => setAiKey(e.target.value)}
+            onChange={(e) => {
+              setAiKey(e.target.value)
+              setAiModels([])
+              setAiFetchMsg(null)
+              aiFetchedForRef.current = ''
+            }}
             placeholder="sk-..."
           />
           <div className="flex flex-wrap items-center gap-2 pb-4 pt-1">

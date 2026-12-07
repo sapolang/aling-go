@@ -67,8 +67,10 @@ import type {
   AIConfig,
   AIConfigView,
   AIExplainResult,
+  AIModelListResult,
   AIStreamResult,
   AITestResult,
+  ExtractVocabResult,
   BackupResult,
   BackupStatus,
   UpdateInfo,
@@ -146,8 +148,10 @@ export type {
   AIConfig,
   AIConfigView,
   AIExplainResult,
+  AIModelListResult,
   AIStreamResult,
   AITestResult,
+  ExtractVocabResult,
   BackupResult,
   BackupStatus,
   UpdateInfo,
@@ -339,7 +343,15 @@ export interface ElectronAPI {
   getTypingRecords: (articleId: number) => Promise<TypingRecord[]>
   saveTypingRecord: (record: Omit<TypingRecord, 'id' | 'createdAt'>) => Promise<void>
   getAllTypingProgress: () => Promise<TypingProgress[]>
-  addWordsBatch: (words: Pick<Word, 'word' | 'definition' | 'phonetic'>[]) => Promise<number>
+  addWordsBatch: (
+    words: (Pick<Word, 'word' | 'definition' | 'phonetic'> &
+      Partial<
+        Pick<
+          Word,
+          'example' | 'tags' | 'level' | 'next_review' | 'repetitions' | 'efactor' | 'interval'
+        >
+      >)[],
+  ) => Promise<number>
 
   // Podcast feeds
   feedList: () => Promise<FeedListResult>
@@ -387,9 +399,13 @@ export interface ElectronAPI {
   // AI
   aiGetConfig: () => Promise<AIConfigView>
   aiSetConfig: (cfg: AIConfig) => Promise<ActionResult>
+  /** 从 OpenAI 兼容的 /models 端点拉取可用模型列表 */
+  aiListModels: (cfg: AIConfig) => Promise<AIModelListResult>
   aiTest: () => Promise<AITestResult>
   /** 批量把英文句子翻译成中文，返回与输入等长、顺序对应的译文 */
   aiTranslateBatch: (texts: string[]) => Promise<string[]>
+  /** 批量抽取英文句子中的生词、专题术语与常用表达，返回按 category/level 分组的清单 */
+  aiExtractVocab: (texts: string[]) => Promise<ExtractVocabResult>
   aiTranslateStream: (text: string, context: string, reqId: string) => Promise<AIStreamResult>
   aiExplain: (text: string, context: string) => Promise<AIExplainResult>
   aiChatStream: (req: AIChatRequest, reqId: string) => Promise<AIStreamResult>

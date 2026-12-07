@@ -24,6 +24,7 @@ import WordHoverCard from '@/components/WordHoverCard'
 import WordLookupModal from '@/components/WordLookupModal'
 import ArticleAIPanel, { type ArticleAIPanelTarget } from '@/components/ArticleAIPanel'
 import ListeningStage from '@/components/ListeningStage'
+import { VocabExtractPanel } from '@/components/VocabExtractPanel'
 import { useListeningTranslation } from '@/hooks/useListeningTranslation'
 import { usePdfReadAloud, type ReadAloudParagraph } from '@/hooks/usePdfReadAloud'
 import { useTextWordHover } from '@/hooks/useTextWordHover'
@@ -154,6 +155,17 @@ export default function WebArticleReader() {
   const blocks = useMemo(() => article?.blocks ?? [], [article])
   const paragraphs = useMemo(() => toReadParagraphs(blocks), [blocks])
   const sentenceCount = paragraphs.reduce((sum, p) => sum + p.sentences.length, 0)
+
+  // 整理生词用：按块收集句子，优先拼接 runs 还原原文
+  const extractSentences = useMemo(
+    () =>
+      blocks.flatMap((block) =>
+        (block.sentences ?? []).map((s) =>
+          s.runs?.length ? s.runs.map((run) => run.text).join('') : s.text,
+        ),
+      ),
+    [blocks],
+  )
 
   // 听力阶段把每句当成独立播放单元，便于逐句回听
   const listenSentences = useMemo(() => flattenSentences(paragraphs), [paragraphs])
@@ -421,6 +433,14 @@ export default function WebArticleReader() {
         </div>
 
         <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
+          {extractSentences.length > 0 && (
+            <VocabExtractPanel
+              sentences={extractSentences}
+              sourceKey={path || url}
+              title="整理生词"
+              className="h-8 text-xs"
+            />
+          )}
           <Button
             variant="ghost"
             size="sm"
