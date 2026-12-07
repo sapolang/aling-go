@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useWordStore } from '@/stores/wordStore'
 
-// 与后端一次请求的容量匹配：20 句一块，块间让出事件循环并更新进度
-const BLOCK_SIZE = 20
 const EMPTY_PROGRESS = { done: 0, total: 0 }
+
+export const LEVEL_ORDER = ['B1', 'B2', 'C1', 'C2'] as const
+export const CATEGORY_ORDER = ['general', 'domain', 'phrase'] as const
+
+export type VocabCategory = (typeof CATEGORY_ORDER)[number]
 
 /** 整理出的一个候选词/表达（已跨句合并、已标记是否在生词库） */
 export interface VocabCandidate {
@@ -11,9 +14,13 @@ export interface VocabCandidate {
   key: string
   /** 展示用词或短语，保留首次出现的大小写 */
   word: string
+  /** 词性，如 n. / v. / adj. / phrase */
+  pos: string
   meaning: string
-  note: string
-  type: 'word' | 'phrase'
+  /** general=阅读障碍词，domain=领域专题术语，phrase=常用表达 */
+  category: VocabCategory
+  /** general 的 CEFR 等级（B1/B2/C1/C2）；domain/phrase 为空 */
+  level: string
   example: string
   /** 首次出现所在句子的下标 */
   sentenceIndex: number
@@ -54,12 +61,24 @@ export function normalizeTermKey(term: string): string {
   return singularize(lower.replace(/'s$/, ''))
 }
 
+export function normalizeLevel(level: string | undefined): string {
+  const normalized = (level ?? '').trim().toUpperCase()
+  return (LEVEL_ORDER as readonly string[]).includes(normalized) ? normalized : ''
+}
+
+export function normalizeCategory(category: string | undefined): VocabCategory {
+  return category === 'domain' || category === 'phrase' ? category : 'general'
+}
+
 function sortCandidates(list: RawCandidate[]): RawCandidate[] {
   return [...list].sort((a, b) => {
+    const ca = CATEGORY_ORDER.indexOf(a.category)
+    const cb = CATEGORY_ORDER.indexOf(b.category)
+    if (ca !== cb) return ca - cb
+    const la = LEVEL_ORDER.indexOf(a.level as (typeof LEVEL_ORDER)[number])
+    const lb = LEVEL_ORDER.indexOf(b.level as (typeof LEVEL_ORDER)[number])
+    if (la !== lb) return la - lb
     if (b.count !== a.count) return b.count - a.count
-    const ta = a.type === 'word' ? 0 : 1
-    const tb = b.type === 'word' ? 0 : 1
-    if (ta !== tb) return ta - tb
     return a.word.localeCompare(b.word)
   })
 }
@@ -82,46 +101,50 @@ function tagFromSourceKey(sourceKey: string): string {
 function collectBlock(
   block: SentenceRef[],
   data:
-    | (
-        { word?: string; meaning?: string; note?: string; type?: string; example?: string }[] | null
-      )[]
+    | {
+        word?: string
+        pos?: string
+        meaning?: string
+        category?: string
+        level?: string
+        example?: string
+        sentenceIndex?: number
+      }[]
     | null,
   acc: Map<string, RawCandidate>,
 ) {
-  const rows = data ?? []
-  rows.forEach((items, i) => {
-    const sentence = block[i]
-    for (const item of items ?? []) {
-      const word = (item.word ?? '').trim().replace(/\s+/g, ' ')
-      const key = normalizeTermKey(word)
-      if (!key) continue
-      const meaning = (item.meaning ?? '').trim()
-      const note = (item.note ?? '').trim()
-      const existing = acc.get(key)
-      if (existing) {
-        existing.count += 1
-        if (!existing.meaning && meaning) existing.meaning = meaning
-        if (!existing.note && note) existing.note = note
-        continue
-      }
-      acc.set(key, {
-        key,
-        word,
-        meaning,
-        note,
-        type: item.type === 'phrase' ? 'phrase' : 'word',
-        example: (item.example ?? '').trim() || sentence?.text || '',
-        sentenceIndex: sentence?.index ?? -1,
-        count: 1,
-      })
+  for (const item of data ?? []) {
+    const word = (item.word ?? '').trim().replace(/\s+/g, ' ')
+    const key = normalizeTermKey(word)
+    if (!key) continue
+    const meaning = (item.meaning ?? '').trim()
+    const category = normalizeCategory(item.category)
+    const level = category === 'general' ? normalizeLevel(item.level) : ''
+    const sentence = block.find((s) => s.index === item.sentenceIndex)
+    const existing = acc.get(key)
+    if (existing) {
+      existing.count += 1
+      if (!existing.meaning && meaning) existing.meaning = meaning
+      continue
     }
-  })
+    acc.set(key, {
+      key,
+      word,
+      pos: (item.pos ?? '').trim(),
+      meaning,
+      category,
+      level,
+      example: (item.example ?? '').trim() || sentence?.text || '',
+      sentenceIndex: sentence?.index ?? -1,
+      count: 1,
+    })
+  }
 }
 
 /**
  * 从材料句子批量整理生词与常用表达。
  *
- * - 按 20 句分块串行调用后端 ExtractVocab，块间让出事件循环并更新进度；
+ * - 一次性把所有句子交给后端 ExtractVocab，由 AI 从整批材料中挑词并分级；
  * - 跨句按归一化 key 合并、累计次数，例句保留首次出现；
  * - 用生词库现有词表标记 inLibrary（大小写不敏感）；
  * - 用 run 守卫让切换材料/关闭面板后的旧结果失效；
@@ -182,24 +205,17 @@ export function useVocabExtraction() {
         return
       }
 
-      const acc = new Map<string, RawCandidate>()
-      let done = 0
-      for (let start = 0; start < items.length; start += BLOCK_SIZE) {
-        const block = items.slice(start, start + BLOCK_SIZE)
-        const res = await window.api.aiExtractVocab(block.map((s) => s.text))
-        if (runRef.current !== run) return
-        if (!res.ok) {
-          setError(res.error || '词汇整理失败，请稍后重试')
-          return
-        }
-        collectBlock(block, res.data, acc)
-        done += block.length
-        setRawCandidates(sortCandidates([...acc.values()]))
-        setProgress({ done, total: items.length })
-        // 块间让出事件循环，保持界面响应
-        await new Promise((resolve) => setTimeout(resolve, 0))
-        if (runRef.current !== run) return
+      // 一次性把整批句子交给 AI，由模型从整批材料中挑词并分级
+      const res = await window.api.aiExtractVocab(items.map((s) => s.text))
+      if (runRef.current !== run) return
+      if (!res.ok) {
+        setError(res.error || '词汇整理失败，请稍后重试')
+        return
       }
+      const acc = new Map<string, RawCandidate>()
+      collectBlock(items, res.data, acc)
+      setRawCandidates(sortCandidates([...acc.values()]))
+      setProgress({ done: items.length, total: items.length })
     } catch (e) {
       if (runRef.current === run) {
         setError(e instanceof Error ? e.message : '词汇整理失败，请稍后重试')
@@ -230,7 +246,7 @@ export function useVocabExtraction() {
             word: c.word,
             definition: c.meaning,
             phonetic: '',
-            example: c.note ? `${c.example}\n${c.note}` : c.example,
+            example: c.example,
             tags: tag,
             level: 1,
             next_review: today,

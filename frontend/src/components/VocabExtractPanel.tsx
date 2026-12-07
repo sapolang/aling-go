@@ -1,6 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Loader2, Volume2 } from 'lucide-react'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -10,7 +9,13 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
-import { useVocabExtraction, type VocabCandidate } from '@/hooks/useVocabExtraction'
+import {
+  CATEGORY_ORDER,
+  LEVEL_ORDER,
+  useVocabExtraction,
+  type VocabCandidate,
+  type VocabCategory,
+} from '@/hooks/useVocabExtraction'
 import { speak } from '@/lib/tts'
 import { cn } from '@/lib/utils'
 
@@ -27,6 +32,12 @@ interface VocabExtractPanelProps {
   className?: string
 }
 
+const CATEGORY_LABELS: Record<VocabCategory, string> = {
+  general: 'CEFR 分级障碍词',
+  domain: '领域重要专题词汇',
+  phrase: '常用表达与固定短语',
+}
+
 function CandidateRow({
   candidate,
   checked,
@@ -39,7 +50,7 @@ function CandidateRow({
   return (
     <li
       className={cn(
-        'flex gap-3 rounded-md border p-3 transition-colors',
+        'grid grid-cols-[auto_minmax(0,1fr)_auto_minmax(0,1.2fr)] items-start gap-3 rounded-md border p-2.5 transition-colors',
         candidate.inLibrary ? 'bg-muted/40 opacity-80' : 'hover:bg-accent/40',
       )}
     >
@@ -51,27 +62,33 @@ function CandidateRow({
         onChange={() => onToggle(candidate.key)}
         aria-label={`选择 ${candidate.word}`}
       />
-      <div className="min-w-0 flex-1">
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            className="inline-flex items-center gap-1 text-sm font-semibold hover:text-primary"
-            onClick={() => speak(candidate.word)}
-            title="朗读"
-          >
-            {candidate.word}
-            <Volume2 className="h-3.5 w-3.5 text-muted-foreground" />
-          </button>
-          <Badge variant={candidate.type === 'phrase' ? 'secondary' : 'outline'}>
-            {candidate.type === 'phrase' ? '短语' : '单词'}
-          </Badge>
-          <span className="text-xs text-muted-foreground">出现 {candidate.count} 次</span>
-          {candidate.inLibrary && <Badge variant="outline">已在生词库</Badge>}
-        </div>
-        {candidate.meaning && <p className="mt-1 text-sm">{candidate.meaning}</p>}
-        {candidate.note && <p className="mt-0.5 text-xs text-muted-foreground">{candidate.note}</p>}
+      <div className="min-w-0">
+        <button
+          type="button"
+          className="inline-flex items-center gap-1 text-sm font-semibold hover:text-primary"
+          onClick={() => speak(candidate.word)}
+          title="朗读"
+        >
+          {candidate.word}
+          <Volume2 className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+        </button>
+        {candidate.inLibrary && <span className="ml-1 text-xs text-muted-foreground">已在库</span>}
+        {candidate.count > 1 && (
+          <span className="ml-1 text-xs text-muted-foreground">×{candidate.count}</span>
+        )}
+      </div>
+      <span className="whitespace-nowrap pt-0.5 text-xs text-muted-foreground">
+        {candidate.pos || '—'}
+      </span>
+      <div className="min-w-0 text-sm">
+        <p className="break-words">{candidate.meaning || '—'}</p>
         {candidate.example && (
-          <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">{candidate.example}</p>
+          <p
+            className="mt-0.5 line-clamp-1 text-xs text-muted-foreground"
+            title={candidate.example}
+          >
+            {candidate.example}
+          </p>
         )}
       </div>
     </li>
@@ -159,6 +176,43 @@ export function VocabExtractPanel({
   const selectable = candidates.filter((c) => !c.inLibrary)
   const selectedCount = selectable.filter((c) => !deselected.has(c.key)).length
   const allSelected = selectable.length > 0 && selectedCount === selectable.length
+  // 三个板块：general 按 CEFR 等级细分，domain/phrase 各一个板块。
+  const sections = useMemo(() => {
+    const byCategory = new Map<VocabCategory, VocabCandidate[]>()
+    for (const candidate of candidates) {
+      const list = byCategory.get(candidate.category) ?? []
+      list.push(candidate)
+      byCategory.set(candidate.category, list)
+    }
+    const out: { key: string; label: string; items: VocabCandidate[] }[] = []
+    for (const category of CATEGORY_ORDER) {
+      const list = byCategory.get(category)
+      if (!list || list.length === 0) continue
+      if (category === 'general') {
+        for (const level of LEVEL_ORDER) {
+          const items = list.filter((c) => c.level === level)
+          if (items.length > 0) {
+            out.push({
+              key: `general-${level}`,
+              label: `${CATEGORY_LABELS.general} · ${level}`,
+              items,
+            })
+          }
+        }
+        const ungraded = list.filter((c) => !c.level)
+        if (ungraded.length > 0) {
+          out.push({
+            key: 'general-ungraded',
+            label: `${CATEGORY_LABELS.general} · 未分级`,
+            items: ungraded,
+          })
+        }
+      } else {
+        out.push({ key: category, label: CATEGORY_LABELS[category], items: list })
+      }
+    }
+    return out
+  }, [candidates])
 
   const toggle = useCallback(
     (key: string) => {
@@ -225,7 +279,9 @@ export function VocabExtractPanel({
             <DialogTitle>{title}</DialogTitle>
             <DialogDescription>
               {loading
-                ? `正在整理第 ${Math.min(progress.done + 1, progress.total)} / ${progress.total} 句…`
+                ? progress.done > 0
+                  ? `已处理 ${progress.done} / ${progress.total} 句，正在整理…`
+                  : `正在整理 ${progress.total} 句材料…`
                 : '勾选要加入生词库的单词或表达，已在库中的不会重复加入。'}
             </DialogDescription>
           </DialogHeader>
@@ -258,18 +314,30 @@ export function VocabExtractPanel({
                 没有整理出可加入生词库的词汇。
               </p>
             )}
-            {candidates.length > 0 && (
-              <ul className="space-y-2">
-                {candidates.map((c) => (
-                  <CandidateRow
-                    key={c.key}
-                    candidate={c}
-                    checked={!c.inLibrary && !deselected.has(c.key)}
-                    onToggle={toggle}
-                  />
-                ))}
-              </ul>
-            )}
+            {sections.map((section) => (
+              <section key={section.key} className="mb-5">
+                <div className="mb-2 flex items-center gap-2">
+                  <span className="text-sm font-semibold text-foreground">{section.label}</span>
+                  <span className="text-xs text-muted-foreground">{section.items.length}</span>
+                </div>
+                <div className="mb-1.5 grid grid-cols-[auto_minmax(0,1fr)_auto_minmax(0,1.2fr)] gap-3 px-2.5 text-xs text-muted-foreground">
+                  <span />
+                  <span>{section.key.startsWith('general') ? '单词' : '词条'}</span>
+                  <span>词性</span>
+                  <span>文中中文释义</span>
+                </div>
+                <ul className="space-y-1.5">
+                  {section.items.map((c) => (
+                    <CandidateRow
+                      key={c.key}
+                      candidate={c}
+                      checked={!c.inLibrary && !deselected.has(c.key)}
+                      onToggle={toggle}
+                    />
+                  ))}
+                </ul>
+              </section>
+            ))}
           </div>
 
           <DialogFooter className="items-center gap-2 sm:justify-between">

@@ -5,17 +5,26 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"aling-go/internal/core"
 	"aling-go/internal/store"
 
+	"github.com/sashabaranov/go-openai"
 	_ "modernc.org/sqlite"
 )
+
+// 测试里始终启用缓存，覆盖缓存读写路径；应用运行时由 aiCacheEnabled 控制。
+func TestMain(m *testing.M) {
+	aiCacheEnabled = true
+	m.Run()
+}
 
 // setupAITestDB 准备一份带 AI 缓存表的内存库，避免 TranslateBatch 读写缓存时 panic。
 func setupAITestDB(t *testing.T) *sql.DB {
@@ -180,5 +189,187 @@ func newTestAIServiceFor(t *testing.T, model, content string) testAIService {
 	return testAIService{
 		service: &AIService{cfg: AIConfig{BaseURL: srv.URL, Model: model, APIKey: "test-key"}},
 		calls:   &calls,
+	}
+}
+
+func TestIsDeepSeekBaseURL(t *testing.T) {
+	cases := []struct {
+		url  string
+		want bool
+	}{
+		{"https://api.deepseek.com", true},
+		{"https://api.deepseek.com/v1", true},
+		{"https://API.DEEPSEEK.COM", true},
+		{"http://localhost:11434/v1", false},
+		{"https://api.openai.com/v1", false},
+		{"not a url", false},
+	}
+	for _, c := range cases {
+		if got := isDeepSeekBaseURL(c.url); got != c.want {
+			t.Errorf("isDeepSeekBaseURL(%q) = %v, want %v", c.url, got, c.want)
+		}
+	}
+}
+
+func TestDeepSeekTransportInjectsThinkingDisabled(t *testing.T) {
+	// 捕获 transport 实际发出的请求体
+	var gotBody []byte
+	capture := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		gotBody, _ = io.ReadAll(req.Body)
+		return &http.Response{
+			StatusCode: 200,
+			Body:       io.NopCloser(strings.NewReader("{}")),
+			Header:     make(http.Header),
+		}, nil
+	})
+
+	tr := deepSeekTransport{base: capture}
+	body := strings.NewReader(`{"model":"deepseek-flash","messages":[]}`)
+	req, err := http.NewRequest(http.MethodPost, "https://api.deepseek.com/chat/completions", body)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	if _, err := tr.RoundTrip(req); err != nil {
+		t.Fatalf("round trip: %v", err)
+	}
+
+	var payload map[string]any
+	if err := json.Unmarshal(gotBody, &payload); err != nil {
+		t.Fatalf("patched body is not json: %v / %s", err, gotBody)
+	}
+	thinking, ok := payload["thinking"].(map[string]any)
+	if !ok || thinking["type"] != "disabled" {
+		t.Fatalf("thinking not injected: %s", gotBody)
+	}
+	if payload["model"] != "deepseek-flash" {
+		t.Fatalf("original fields lost: %s", gotBody)
+	}
+	if req.ContentLength != int64(len(gotBody)) {
+		t.Fatalf("content length = %d, want %d", req.ContentLength, len(gotBody))
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+func TestDeepSeekPeak(t *testing.T) {
+	cases := []struct {
+		name string
+		at   time.Time
+		want bool
+	}{
+		{"周一峰时 01:30 UTC", time.Date(2026, 12, 7, 1, 30, 0, 0, time.UTC), true},
+		{"周一峰时 08:00 UTC", time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC), true},
+		{"周一谷时 05:00 UTC", time.Date(2026, 12, 7, 5, 0, 0, 0, time.UTC), false},
+		{"周一谷时 12:00 UTC", time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC), false},
+		{"周六 08:00 UTC", time.Date(2026, 12, 12, 8, 0, 0, 0, time.UTC), false},
+	}
+	for _, c := range cases {
+		if got := deepSeekPeak(c.at); got != c.want {
+			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestAIEstimateCostUSD(t *testing.T) {
+	usage := openai.Usage{
+		PromptTokens:     1_000_000,
+		CompletionTokens: 1_000_000,
+		PromptTokensDetails: &openai.PromptTokensDetails{
+			CachedTokens: 500_000,
+		},
+	}
+	offPeak := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	peak := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+
+	// flash 谷时：0.5M 命中*0.003 + 0.5M 未命中*0.15 + 1M 输出*0.6 = 0.6765
+	cost, tier := aiEstimateCostUSD(AIConfig{BaseURL: "https://api.deepseek.com", Model: "deepseek-flash"}, usage, offPeak)
+	if tier != "offpeak" || math.Abs(cost-0.6765) > 1e-9 {
+		t.Errorf("flash offpeak = %.6f/%s, want 0.6765/offpeak", cost, tier)
+	}
+	// flash 峰时：0.5M*0.006 + 0.5M*0.3 + 1M*1.2 = 1.353
+	cost, tier = aiEstimateCostUSD(AIConfig{BaseURL: "https://api.deepseek.com", Model: "deepseek-flash"}, usage, peak)
+	if tier != "peak" || math.Abs(cost-1.353) > 1e-9 {
+		t.Errorf("flash peak = %.6f/%s, want 1.353/peak", cost, tier)
+	}
+	// 本地模型不计价
+	cost, tier = aiEstimateCostUSD(AIConfig{BaseURL: "http://localhost:11434/v1", Model: "qwen2.5:3b"}, usage, offPeak)
+	if tier != "local" || cost != 0 {
+		t.Errorf("local = %.6f/%s, want 0/local", cost, tier)
+	}
+	// 未知 DeepSeek 模型不猜价格
+	cost, tier = aiEstimateCostUSD(AIConfig{BaseURL: "https://api.deepseek.com", Model: "some-new-model"}, usage, offPeak)
+	if tier != "unpriced-model" || cost != 0 {
+		t.Errorf("unknown = %.6f/%s, want 0/unpriced-model", cost, tier)
+	}
+}
+
+func TestUsageOrZero(t *testing.T) {
+	if got := usageOrZero(nil); got.TotalTokens != 0 {
+		t.Errorf("nil usage = %+v, want zero", got)
+	}
+	u := &openai.Usage{TotalTokens: 42}
+	if got := usageOrZero(u); got.TotalTokens != 42 {
+		t.Errorf("usage = %+v, want 42", got)
+	}
+}
+
+func TestListAIModels(t *testing.T) {
+	var gotAuth, gotPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		gotPath = r.URL.Path
+		_, _ = w.Write([]byte(`{"data":[{"id":"model-a"},{"id":"model-b"},{"id":" "}]}`))
+	}))
+	defer srv.Close()
+
+	s := &AIService{}
+	res := s.ListAIModels(AIConfig{BaseURL: srv.URL + "/", APIKey: "sk-test"})
+	if !res.OK {
+		t.Fatalf("result = %+v, want ok", res)
+	}
+	if len(res.Models) != 2 || res.Models[0] != "model-a" || res.Models[1] != "model-b" {
+		t.Fatalf("models = %v, want [model-a model-b]", res.Models)
+	}
+	if gotPath != "/models" {
+		t.Errorf("path = %q, want /models", gotPath)
+	}
+	if gotAuth != "Bearer sk-test" {
+		t.Errorf("auth = %q, want Bearer sk-test", gotAuth)
+	}
+}
+
+func TestListAIModelsUsesSavedKeyWhenMasked(t *testing.T) {
+	var gotAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		_, _ = w.Write([]byte(`{"data":[]}`))
+	}))
+	defer srv.Close()
+
+	s := &AIService{cfg: AIConfig{APIKey: "sk-saved"}}
+	res := s.ListAIModels(AIConfig{BaseURL: srv.URL, APIKey: "sk-****abcd"})
+	if !res.OK {
+		t.Fatalf("result = %+v, want ok", res)
+	}
+	if gotAuth != "Bearer sk-saved" {
+		t.Errorf("auth = %q, want Bearer sk-saved", gotAuth)
+	}
+}
+
+func TestListAIModelsErrorStatus(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":"invalid key"}`))
+	}))
+	defer srv.Close()
+
+	res := (&AIService{}).ListAIModels(AIConfig{BaseURL: srv.URL, APIKey: ""})
+	if res.OK {
+		t.Fatalf("result = %+v, want failure", res)
+	}
+	if !strings.Contains(res.Error, "401") {
+		t.Errorf("error = %q, want status code", res.Error)
 	}
 }

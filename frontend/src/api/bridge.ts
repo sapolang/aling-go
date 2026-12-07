@@ -159,6 +159,7 @@ import {
 import {
   GetAIConfig,
   SetAIConfig,
+  ListAIModels,
   TestAIConnection,
   TranslateBatch,
   TranslateStream,
@@ -373,6 +374,7 @@ export function initBridge(): void {
 
     aiGetConfig: () => GetAIConfig(),
     aiSetConfig: (cfg: any) => SetAIConfig(cfg),
+    aiListModels: (cfg: any) => ListAIModels(cfg),
     aiTest: () => TestAIConnection(),
     aiTranslateBatch: (texts: string[]) => TranslateBatch(texts).then((out) => out ?? []),
     aiExtractVocab: (texts: string[]) =>
