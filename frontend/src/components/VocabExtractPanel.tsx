@@ -1,0 +1,292 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { Loader2, Volume2 } from 'lucide-react'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
+import { useVocabExtraction, type VocabCandidate } from '@/hooks/useVocabExtraction'
+import { speak } from '@/lib/tts'
+import { cn } from '@/lib/utils'
+
+interface VocabExtractPanelProps {
+  /** 材料句子，顺序与页面展示一致 */
+  sentences: string[]
+  /** 材料标识，用于来源标签和切换材料时作废旧结果 */
+  sourceKey: string
+  /** 弹窗标题，默认「整理生词 / 表达」 */
+  title?: string
+  /** 成功加入生词库后的回调 */
+  onAdded?: (count: number) => void
+}
+
+function CandidateRow({
+  candidate,
+  checked,
+  onToggle,
+}: {
+  candidate: VocabCandidate
+  checked: boolean
+  onToggle: (key: string) => void
+}) {
+  return (
+    <li
+      className={cn(
+        'flex gap-3 rounded-md border p-3 transition-colors',
+        candidate.inLibrary ? 'bg-muted/40 opacity-80' : 'hover:bg-accent/40',
+      )}
+    >
+      <input
+        type="checkbox"
+        className="mt-1 h-4 w-4 shrink-0 cursor-pointer accent-primary disabled:cursor-not-allowed"
+        checked={checked}
+        disabled={candidate.inLibrary}
+        onChange={() => onToggle(candidate.key)}
+        aria-label={`选择 ${candidate.word}`}
+      />
+      <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            className="inline-flex items-center gap-1 text-sm font-semibold hover:text-primary"
+            onClick={() => speak(candidate.word)}
+            title="朗读"
+          >
+            {candidate.word}
+            <Volume2 className="h-3.5 w-3.5 text-muted-foreground" />
+          </button>
+          <Badge variant={candidate.type === 'phrase' ? 'secondary' : 'outline'}>
+            {candidate.type === 'phrase' ? '短语' : '单词'}
+          </Badge>
+          <span className="text-xs text-muted-foreground">出现 {candidate.count} 次</span>
+          {candidate.inLibrary && <Badge variant="outline">已在生词库</Badge>}
+        </div>
+        {candidate.meaning && <p className="mt-1 text-sm">{candidate.meaning}</p>}
+        {candidate.note && <p className="mt-0.5 text-xs text-muted-foreground">{candidate.note}</p>}
+        {candidate.example && (
+          <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">{candidate.example}</p>
+        )}
+      </div>
+    </li>
+  )
+}
+
+/**
+ * 通用生词/表达整理面板：三个材料页共用。
+ * 抽取结果只作为候选，用户勾选后才写入生词库。
+ */
+export function VocabExtractPanel({
+  sentences,
+  sourceKey,
+  title = '整理生词 / 表达',
+  onAdded,
+}: VocabExtractPanelProps) {
+  const { candidates, extract, addSelected, progress, loading, error, reset } = useVocabExtraction()
+  const [open, setOpen] = useState(false)
+  const [selected, setSelected] = useState<Set<string>>(new Set())
+  const [adding, setAdding] = useState(false)
+  const [added, setAdded] = useState(0)
+  const [addError, setAddError] = useState<string | null>(null)
+  const autoSelectedRef = useRef<Set<string>>(new Set())
+  const openRef = useRef(false)
+  const sentencesRef = useRef(sentences)
+  const extractRef = useRef(extract)
+
+  useEffect(() => {
+    sentencesRef.current = sentences
+  }, [sentences])
+  useEffect(() => {
+    extractRef.current = extract
+  }, [extract])
+  useEffect(() => {
+    openRef.current = open
+  }, [open])
+
+  // 新候选默认勾选（每项只自动勾选一次，用户取消后不会被重新勾上）
+  useEffect(() => {
+    setSelected((prev) => {
+      let changed = false
+      const next = new Set(prev)
+      for (const c of candidates) {
+        if (c.inLibrary || c.count < 1 || autoSelectedRef.current.has(c.key)) continue
+        autoSelectedRef.current.add(c.key)
+        next.add(c.key)
+        changed = true
+      }
+      return changed ? next : prev
+    })
+  }, [candidates])
+
+  // 面板打开时切换材料：作废旧结果并按新材料重新抽取
+  useEffect(() => {
+    if (!openRef.current) return
+    setSelected(new Set())
+    setAdded(0)
+    setAddError(null)
+    autoSelectedRef.current = new Set()
+    void extractRef.current(sentencesRef.current, sourceKey)
+  }, [sourceKey])
+
+  const start = useCallback(async () => {
+    setOpen(true)
+    setSelected(new Set())
+    setAdded(0)
+    setAddError(null)
+    autoSelectedRef.current = new Set()
+    await extractRef.current(sentencesRef.current, sourceKey)
+  }, [sourceKey])
+
+  const handleOpenChange = useCallback(
+    (next: boolean) => {
+      setOpen(next)
+      if (!next) {
+        reset()
+        setSelected(new Set())
+        setAdded(0)
+        setAddError(null)
+        autoSelectedRef.current = new Set()
+      }
+    },
+    [reset],
+  )
+
+  const selectable = candidates.filter((c) => !c.inLibrary)
+  const selectedCount = selectable.filter((c) => selected.has(c.key)).length
+  const allSelected = selectable.length > 0 && selectedCount === selectable.length
+
+  const toggle = useCallback((key: string) => {
+    setSelected((prev) => {
+      const next = new Set(prev)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      return next
+    })
+  }, [])
+
+  const selectAll = () => setSelected(new Set(selectable.map((c) => c.key)))
+  const invert = () =>
+    setSelected(new Set(selectable.filter((c) => !selected.has(c.key)).map((c) => c.key)))
+
+  const handleAdd = async () => {
+    const keys = selectable.filter((c) => selected.has(c.key)).map((c) => c.key)
+    if (keys.length === 0) return
+    setAdding(true)
+    setAddError(null)
+    try {
+      const count = await addSelected(keys)
+      setAdded(count)
+      onAdded?.(count)
+      if (count === 0) setAddError('所选词汇已在生词库中，没有新增。')
+    } catch (e) {
+      setAddError(e instanceof Error ? e.message : '加入生词库失败，请稍后重试')
+    } finally {
+      setAdding(false)
+    }
+  }
+
+  const done = added > 0
+  const empty = !loading && !error && candidates.length === 0
+
+  return (
+    <>
+      <Button variant="outline" size="sm" onClick={() => void start()} disabled={loading}>
+        {loading ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : null}
+        {loading ? '正在整理…' : title}
+      </Button>
+
+      <Dialog open={open} onOpenChange={handleOpenChange}>
+        <DialogContent className="flex max-h-[85vh] max-w-2xl flex-col">
+          <DialogHeader>
+            <DialogTitle>{title}</DialogTitle>
+            <DialogDescription>
+              {loading
+                ? `正在整理第 ${Math.min(progress.done + 1, progress.total)} / ${progress.total} 句…`
+                : '勾选要加入生词库的单词或表达，已在库中的不会重复加入。'}
+            </DialogDescription>
+          </DialogHeader>
+
+          {error && (
+            <div className="rounded-md border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive">
+              {error}
+              {!loading && (
+                <Button
+                  variant="link"
+                  size="sm"
+                  className="ml-2 h-auto p-0 text-destructive"
+                  onClick={() => void start()}
+                >
+                  重试
+                </Button>
+              )}
+            </div>
+          )}
+
+          <div className="min-h-24 flex-1 overflow-y-auto pr-1">
+            {loading && candidates.length === 0 && (
+              <div className="flex items-center justify-center gap-2 py-10 text-sm text-muted-foreground">
+                <Loader2 className="h-4 w-4 animate-spin" />
+                正在整理词汇…
+              </div>
+            )}
+            {empty && !addError && (
+              <p className="py-10 text-center text-sm text-muted-foreground">
+                没有整理出可加入生词库的词汇。
+              </p>
+            )}
+            {candidates.length > 0 && (
+              <ul className="space-y-2">
+                {candidates.map((c) => (
+                  <CandidateRow
+                    key={c.key}
+                    candidate={c}
+                    checked={selected.has(c.key)}
+                    onToggle={toggle}
+                  />
+                ))}
+              </ul>
+            )}
+          </div>
+
+          <DialogFooter className="items-center gap-2 sm:justify-between">
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={selectAll}
+                disabled={selectable.length === 0}
+              >
+                {allSelected ? '已全选' : '全选'}
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={invert}
+                disabled={selectable.length === 0}
+              >
+                反选
+              </Button>
+              {addError && <span className="text-xs text-destructive">{addError}</span>}
+              {done && (
+                <span className="text-xs text-emerald-600 dark:text-emerald-400">
+                  已加入 {added} 个，可在生词本查看。
+                </span>
+              )}
+            </div>
+            <Button
+              size="sm"
+              onClick={() => void handleAdd()}
+              disabled={adding || done || selectedCount === 0}
+            >
+              {adding ? '正在加入…' : done ? `已加入 ${added} 个` : `加入生词库 (${selectedCount})`}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </>
+  )
+}
