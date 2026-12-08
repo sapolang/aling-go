@@ -192,6 +192,18 @@ import {
   DownloadLatest,
   GetUpdateState,
 } from '../../bindings/aling-go/internal/system/updateservice'
+import {
+  Status as LANStatus,
+  SetEnabled as LANSetEnabled,
+  SetUseHTTPS as LANSetUseHTTPS,
+  SetPort as LANSetPort,
+  SetPublicURL as LANSetPublicURL,
+  SetCertPaths as LANSetCertPaths,
+  RegenerateCode as LANRegenerateCode,
+  SetAccessCode as LANSetAccessCode,
+  GetAccessCode as LANGetAccessCode,
+} from '../../bindings/aling-go/internal/lan/service'
+
 import { Events } from '@wailsio/runtime'
 
 export function initBridge(): void {
@@ -409,6 +421,16 @@ export function initBridge(): void {
         const pct = p && p.total > 0 ? Math.min(100, Math.round((p.written / p.total) * 100)) : 0
         cb(pct)
       }),
+
+    lanStatus: () => LANStatus(),
+    lanSetEnabled: (enabled: boolean) => LANSetEnabled(enabled),
+    lanSetUseHTTPS: (use: boolean) => LANSetUseHTTPS(use),
+    lanSetPort: (port: number) => LANSetPort(port),
+    lanSetPublicURL: (url: string) => LANSetPublicURL(url),
+    lanSetCertPaths: (certFile: string, keyFile: string) => LANSetCertPaths(certFile, keyFile),
+    lanRegenerateCode: () => LANRegenerateCode(),
+    lanSetAccessCode: (code: string) => LANSetAccessCode(code),
+    lanGetAccessCode: () => LANGetAccessCode(),
   }
   window.api = api
 }
