@@ -131,6 +131,48 @@ func TestAuthHandlerRejectsWrongCodeAndLocks(t *testing.T) {
 	}
 }
 
+func TestAuthHandlerLogoutClearsCookie(t *testing.T) {
+	s := newTestServiceWithHTTPS(t)
+	req := httptest.NewRequest(http.MethodPost, "/api/logout", nil)
+	rec := httptest.NewRecorder()
+	s.HandleLogout(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var found bool
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == AuthCookieName {
+			found = true
+			if c.MaxAge >= 0 || c.Value != "" {
+				t.Fatalf("logout cookie 应清除: %+v", c)
+			}
+			if !c.HttpOnly || !c.Secure || c.Path != "/" || c.SameSite != http.SameSiteStrictMode {
+				t.Fatalf("logout cookie 属性不对: %+v", c)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("logout 未返回清除 Cookie")
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/api/logout", nil)
+	rec = httptest.NewRecorder()
+	s.HandleLogout(rec, req)
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("GET logout status = %d, want 405", rec.Code)
+	}
+
+	// 退出接口必须挂在认证中间件之外：没有 Cookie 也应能调用。
+	mux := http.NewServeMux()
+	s.Register(mux)
+	req = httptest.NewRequest(http.MethodPost, "/api/logout", nil)
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("registered logout status = %d, want 200", rec.Code)
+	}
+}
+
 func TestAuthMiddleware(t *testing.T) {
 	s := newTestService(t)
 	ok := false

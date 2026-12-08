@@ -267,7 +267,26 @@ func (s *Server) HandleAuth(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
-// AuthMiddleware 校验所有需要登录的请求。上层也可复用于媒体路由。
+// HandleLogout 清除登录 Cookie。不经过认证中间件：即便 token 已过期或无效，
+// 也应允许手机端主动退出并清掉本地残留 Cookie。
+func (s *Server) HandleLogout(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	http.SetCookie(w, &http.Cookie{ //nolint:gosec // 仅用于清除客户端 Cookie，Secure 与写入时保持一致
+		Name:     AuthCookieName,
+		Value:    "",
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   s.useHTTPS(),
+		SameSite: http.SameSiteStrictMode,
+		MaxAge:   -1,
+		Expires:  time.Unix(0, 0),
+	})
+	s.writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
 func (s *Server) AuthMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		cookie, err := r.Cookie(AuthCookieName)

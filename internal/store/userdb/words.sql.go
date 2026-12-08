@@ -286,6 +286,35 @@ func (q *Queries) DeleteWords(ctx context.Context, ids []int) error {
 	return err
 }
 
+const getWord = `-- name: GetWord :one
+SELECT id, word, definition, phonetic, example, tags, level, next_review,
+       created_at, updated_at, repetitions, efactor, interval
+FROM words
+WHERE id = ?
+LIMIT 1
+`
+
+func (q *Queries) GetWord(ctx context.Context, id int) (Word, error) {
+	row := q.db.QueryRowContext(ctx, getWord, id)
+	var i Word
+	err := row.Scan(
+		&i.ID,
+		&i.Word,
+		&i.Definition,
+		&i.Phonetic,
+		&i.Example,
+		&i.Tags,
+		&i.Level,
+		&i.NextReview,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Repetitions,
+		&i.Efactor,
+		&i.Interval,
+	)
+	return i, err
+}
+
 const importTag = `-- name: ImportTag :exec
 INSERT OR IGNORE INTO tags (name, color) VALUES (?, ?)
 `

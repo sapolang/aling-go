@@ -64,18 +64,6 @@ export interface Feed {
   episodeCount: number
 }
 
-export interface BiliStreamResult {
-  ok: boolean
-  url: string
-  error: string
-  qualityLabel: string
-  duration: number
-  cid: number
-  parts: { cid: number; page: number; title: string; duration: number }[]
-  title: string
-  cover: string
-}
-
 export interface FeedEpisode {
   id: number
   feedId: number
@@ -95,12 +83,28 @@ export interface HistoryEntry {
   mediaKey: string
   kind: string
   mediaKind?: string
+  preferProxy?: boolean
   sourceUrl?: string
   episodeId?: number
   cover?: string
   title: string
   position: number
   duration: number
+}
+
+// PlaybackInput 是手机端开始播放时上报的窄字段，与后端 HistoryUpsertInput 对应。
+// position/duration 由播放器在记录进度时补充。
+export interface PlaybackInput {
+  mediaKey: string
+  kind: string
+  mediaKind?: string
+  preferProxy?: boolean
+  title?: string
+  cover?: string
+  sourceUrl?: string
+  episodeId?: number
+  position?: number
+  duration?: number
 }
 
 const AUTH_KEY = 'aling.mobile.authCode'
@@ -167,6 +171,16 @@ export async function authenticate(code: string): Promise<void> {
   storeCode(code)
 }
 
+// logout 清除服务端 HttpOnly Cookie；即使 token 已过期也允许调用。
+// 网络失败由调用方忽略，本地状态仍要清除。
+export async function logout(): Promise<void> {
+  try {
+    await fetch('/api/logout', { method: 'POST', credentials: 'include' })
+  } catch {
+    // 忽略网络错误
+  }
+}
+
 export function mediaURL(path: string): string {
   return `${location.origin}/media/${encodeURIComponent(path)}`
 }
@@ -192,6 +206,19 @@ export function youtubeEmbedURL(videoId: string): string {
   return `${location.origin}/yt-embed?v=${encodeURIComponent(videoId)}&controls=1`
 }
 
+// B站也用官方 iframe 播放器：视频由 B站 CDN 直接送到手机，不经过桌面代理或 tunnel。
+// cid 来自历史记录的分 P 信息；没有时 player.html 会按 page=1 播放。
+export function bilibiliEmbedURL(bvid: string, cid = 0): string {
+  const params = new URLSearchParams({
+    bvid,
+    page: '1',
+    high_quality: '1',
+    danmaku: '0',
+  })
+  if (cid > 0) params.set('cid', String(cid))
+  return `https://player.bilibili.com/player.html?${params.toString()}`
+}
+
 export const api = {
   library: () => request<{ files: LibraryFile[]; folders: unknown[] }>('/api/library'),
   subtitles: (path: string) =>
@@ -201,14 +228,19 @@ export const api = {
   review: () => request<Word[]>('/api/review'),
   tts: (text: string) => request<TTSResult>(`/api/tts?text=${encodeURIComponent(text)}`),
   history: (limit = 50) => request<HistoryEntry[]>(`/api/history?limit=${limit}`),
+  historyEntry: (key: string) => request<HistoryEntry>(`/api/history/${encodeURIComponent(key)}`),
+  recordPlayback: (input: PlaybackInput) =>
+    request<{ ok: boolean }>('/api/history', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    }),
   favorites: () => request<unknown[]>('/api/favorites'),
   feeds: () => request<{ feeds: Feed[] }>('/api/feeds'),
   feedEpisodes: (feedId: number, limit = 30, offset = 0) =>
     request<{ episodes: FeedEpisode[]; hasMore: boolean }>(
       `/api/feed/episodes?feedId=${feedId}&limit=${limit}&offset=${offset}`,
     ),
-  biliStream: (bvid: string, cid = 0) =>
-    request<BiliStreamResult>(`/api/bili-stream?bvid=${encodeURIComponent(bvid)}&cid=${cid}`),
   submitReview: (id: number, quality: number) =>
     request<{ ok: boolean }>(`/api/review/${id}`, {
       method: 'POST',

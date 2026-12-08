@@ -2,6 +2,7 @@ package api
 
 import (
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"path/filepath"
@@ -39,9 +40,10 @@ func coverImageAllowed(raw string) bool {
 	return false
 }
 
-// Register 注册手机端白名单接口。除 /api/auth 外全部经过认证中间件。
+// Register 注册手机端白名单接口。除 /api/auth、/api/logout 外全部经过认证中间件。
 func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/api/auth", s.HandleAuth)
+	mux.HandleFunc("/api/logout", s.HandleLogout)
 
 	routes := map[string]http.HandlerFunc{
 		"/api/library":       s.handleLibrary,
@@ -61,7 +63,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 		mux.Handle(path, s.AuthMiddleware(http.HandlerFunc(handler)))
 	}
 	mux.Handle("/api/review/", s.AuthMiddleware(http.HandlerFunc(s.handleReviewSubmit)))
-	mux.Handle("/api/history/", s.AuthMiddleware(http.HandlerFunc(s.handleHistorySubmit)))
+	mux.Handle("/api/history/", s.AuthMiddleware(http.HandlerFunc(s.handleHistoryKey)))
 }
 
 func (s *Server) handleLibrary(w http.ResponseWriter, r *http.Request) {
@@ -374,15 +376,25 @@ func (s *Server) handleReviewSubmit(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "quality must be 0..5", http.StatusBadRequest)
 		return
 	}
-	s.deps.Words.LogReview(id, body.Quality)
+	if !s.deps.Words.GradeWord(id, body.Quality) {
+		http.Error(w, "word not found", http.StatusNotFound)
+		return
+	}
 	s.writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
+	switch r.Method {
+	case http.MethodGet:
+		s.handleHistoryList(w, r)
+	case http.MethodPost:
+		s.handleHistoryUpsert(w, r)
+	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
 	}
+}
+
+func (s *Server) handleHistoryList(w http.ResponseWriter, r *http.Request) {
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	if limit <= 0 || limit > 100 {
 		limit = 50
@@ -392,6 +404,104 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 		offset = 0
 	}
 	s.writeJSON(w, http.StatusOK, s.deps.History.List("", limit, offset))
+}
+
+// historyUpsertRequest 是手机端开始播放时写入历史的窄入参。
+// 只接受播放需要的元信息，不暴露 play_count、last_played_at 等后端维护字段。
+type historyUpsertRequest struct {
+	MediaKey    string  `json:"mediaKey"`
+	Kind        string  `json:"kind"`
+	MediaKind   string  `json:"mediaKind"`
+	PreferProxy bool    `json:"preferProxy"`
+	Title       string  `json:"title"`
+	Cover       string  `json:"cover"`
+	SourceURL   string  `json:"sourceUrl"`
+	EpisodeID   int64   `json:"episodeId"`
+	Position    float64 `json:"position"`
+	Duration    float64 `json:"duration"`
+}
+
+var historyKinds = map[string]bool{
+	content.HistoryKindLocal:    true,
+	content.HistoryKindPodcast:  true,
+	content.HistoryKindBilibili: true,
+	content.HistoryKindYouTube:  true,
+	content.HistoryKindWeb:      true,
+}
+
+func (s *Server) handleHistoryUpsert(w http.ResponseWriter, r *http.Request) {
+	if s.deps.History == nil {
+		http.Error(w, "history unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	var body historyUpsertRequest
+	if err := decodeJSONBody(r, &body); err != nil {
+		http.Error(w, "invalid body", http.StatusBadRequest)
+		return
+	}
+	body.MediaKey = strings.TrimSpace(body.MediaKey)
+	body.Kind = strings.TrimSpace(body.Kind)
+	body.MediaKind = strings.TrimSpace(body.MediaKind)
+	if body.MediaKey == "" || len(body.MediaKey) > 4096 {
+		http.Error(w, "invalid mediaKey", http.StatusBadRequest)
+		return
+	}
+	if body.Kind != "" && !historyKinds[body.Kind] {
+		http.Error(w, "invalid kind", http.StatusBadRequest)
+		return
+	}
+	if body.MediaKind != "" && body.MediaKind != "audio" && body.MediaKind != "video" {
+		http.Error(w, "invalid mediaKind", http.StatusBadRequest)
+		return
+	}
+	if body.EpisodeID < 0 || len(body.Title) > 4096 || len(body.Cover) > 4096 || len(body.SourceURL) > 4096 {
+		http.Error(w, "invalid fields", http.StatusBadRequest)
+		return
+	}
+	if body.Position < 0 || body.Duration < 0 ||
+		math.IsNaN(body.Position) || math.IsInf(body.Position, 0) ||
+		math.IsNaN(body.Duration) || math.IsInf(body.Duration, 0) {
+		http.Error(w, "invalid position", http.StatusBadRequest)
+		return
+	}
+	s.deps.History.Upsert(content.HistoryUpsertInput{
+		MediaKey:    body.MediaKey,
+		Kind:        body.Kind,
+		MediaKind:   body.MediaKind,
+		PreferProxy: body.PreferProxy,
+		Title:       body.Title,
+		Cover:       body.Cover,
+		SourceURL:   body.SourceURL,
+		EpisodeID:   body.EpisodeID,
+		Position:    body.Position,
+		Duration:    body.Duration,
+	})
+	s.writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// handleHistoryKey 处理单条历史：GET 读取续播进度，POST 更新进度。
+func (s *Server) handleHistoryKey(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		s.handleHistoryGet(w, r)
+	case http.MethodPost:
+		s.handleHistorySubmit(w, r)
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *Server) handleHistoryGet(w http.ResponseWriter, r *http.Request) {
+	key, err := url.PathUnescape(strings.TrimPrefix(r.URL.Path, "/api/history/"))
+	if err != nil || key == "" {
+		http.Error(w, "invalid key", http.StatusBadRequest)
+		return
+	}
+	if s.deps.History == nil {
+		http.Error(w, "history unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	s.writeJSON(w, http.StatusOK, s.deps.History.Get(key))
 }
 
 // handleHistorySubmit 只接受 POST /api/history/{key}，body 为 { "position": n, "duration": n }。

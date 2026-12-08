@@ -2,9 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   api,
   authenticate,
+  bilibiliEmbedURL,
   clearStoredCode,
   feedImageURL,
   getStoredCode,
+  logout,
   mediaURL,
   podcastStreamURL,
   thumbnailURL,
@@ -13,10 +15,12 @@ import {
   type FeedEpisode,
   type HistoryEntry,
   type LibraryFile,
+  type PlaybackInput,
   type ReadResult,
   type SubtitleItem,
   type Word,
 } from './api'
+import { usePlaybackProgress } from './usePlaybackProgress'
 import { getSpeakingKey, speak, stopSpeaking } from './tts'
 
 type Tab = 'library' | 'words' | 'history' | 'feeds'
@@ -41,7 +45,7 @@ function AuthGate({ onSuccess }: { onSuccess: () => void }) {
     setBusy(true)
     setError('')
     try {
-      await authenticate(code.trim().toUpperCase())
+      await authenticate(code.trim())
       onSuccess()
     } catch (err) {
       setError(err instanceof Error ? err.message : '验证失败')
@@ -60,9 +64,10 @@ function AuthGate({ onSuccess }: { onSuccess: () => void }) {
         <input
           className="m-input"
           value={code}
-          onChange={(e) => setCode(e.target.value.toUpperCase())}
+          onChange={(e) => setCode(e.target.value)}
           placeholder="访问码"
-          autoCapitalize="characters"
+          autoCapitalize="none"
+          autoCorrect="off"
           autoComplete="off"
           onKeyDown={(e) => {
             if (e.key === 'Enter') void submit()
@@ -89,6 +94,17 @@ function Player({ file, onClose }: { file: LibraryFile; onClose: () => void }) {
   const [currentTime, setCurrentTime] = useState(0)
   const [error, setError] = useState('')
   const isVideo = file.type === 'video'
+
+  usePlaybackProgress(
+    mediaRef,
+    {
+      mediaKey: file.path,
+      kind: 'local',
+      mediaKind: isVideo ? 'video' : 'audio',
+      title: file.name,
+    },
+    true,
+  )
 
   useEffect(() => {
     let cancelled = false
@@ -121,12 +137,6 @@ function Player({ file, onClose }: { file: LibraryFile; onClose: () => void }) {
     setCurrentTime(media.currentTime)
   }
 
-  const onPause = () => {
-    const media = mediaRef.current
-    if (!media || media.currentTime <= 0) return
-    api.submitProgress(file.path, media.currentTime, media.duration || 0).catch(() => {})
-  }
-
   const seekTo = (time: number) => {
     const media = mediaRef.current
     if (!media) return
@@ -152,7 +162,6 @@ function Player({ file, onClose }: { file: LibraryFile; onClose: () => void }) {
           controls
           playsInline
           onTimeUpdate={onTimeUpdate}
-          onPause={onPause}
           onError={() => setError('媒体加载失败，请确认桌面服务正在运行')}
         />
       ) : (
@@ -161,7 +170,6 @@ function Player({ file, onClose }: { file: LibraryFile; onClose: () => void }) {
           src={source}
           controls
           onTimeUpdate={onTimeUpdate}
-          onPause={onPause}
           onError={() => setError('媒体加载失败，请确认桌面服务正在运行')}
         />
       )}
@@ -358,6 +366,15 @@ function ReadView({ file, onClose }: { file: LibraryFile; onClose: () => void })
 const LEVEL_LABELS = ['待学习', '遗忘', '模糊', '熟悉']
 const MAX_WORDS = 200
 
+// 与桌面端 frontend/src/lib/srs.ts 的 gradeOptions 保持一致：
+// 忘记=1、困难=3、良好=4、简单=5，后端据此应用 SM-2 排期。
+const GRADE_OPTIONS = [
+  { grade: 1, label: '忘记' },
+  { grade: 3, label: '困难' },
+  { grade: 4, label: '良好' },
+  { grade: 5, label: '简单' },
+] as const
+
 function WordsView() {
   const [allWords, setAllWords] = useState<Word[]>([])
   const [reviewWords, setReviewWords] = useState<Word[]>([])
@@ -480,13 +497,13 @@ function WordsView() {
               </div>
               {mode === 'review' && (
                 <div className="m-grade">
-                  {['忘记', '困难', '记得', '容易'].map((label, index) => (
+                  {GRADE_OPTIONS.map((option) => (
                     <button
-                      key={label}
+                      key={option.grade}
                       disabled={submitted === word.id}
-                      onClick={() => void grade(word.id, index)}
+                      onClick={() => void grade(word.id, option.grade)}
                     >
-                      {label}
+                      {option.label}
                     </button>
                   ))}
                 </div>
@@ -566,15 +583,64 @@ function formatDuration(seconds: number): string {
   return formatTime(seconds)
 }
 
+// historyInputOf 按桌面端的 historyKey 约定生成历史标识，保证手机与桌面共用同一进度。
+function historyInputOf(episode: FeedEpisode): PlaybackInput {
+  const base = {
+    title: episode.title || '未命名节目',
+    cover: episode.image || '',
+    sourceUrl: episode.link || '',
+    episodeId: episode.id,
+  }
+  if (episode.localPath) {
+    const isVideo = /\.(mp4|m4v|mov|webm|mkv)$/i.test(episode.localPath)
+    return {
+      ...base,
+      mediaKey: episode.localPath,
+      kind: 'podcast',
+      mediaKind: isVideo ? 'video' : 'audio',
+    }
+  }
+  if (episode.mediaUrl) {
+    return {
+      ...base,
+      mediaKey: episode.mediaUrl,
+      kind: 'podcast',
+      mediaKind: 'video',
+      preferProxy: true,
+    }
+  }
+  if (episode.audioUrl) {
+    return { ...base, mediaKey: episode.audioUrl, kind: 'podcast', mediaKind: 'audio' }
+  }
+  const yt = episode.link?.match(/(?:[?&]v=|youtu\.be\/|embed\/|shorts\/)([A-Za-z0-9_-]{11})/)
+  if (yt) {
+    return { ...base, mediaKey: `yt:${yt[1]}`, kind: 'youtube', mediaKind: 'video' }
+  }
+  const bv = episode.link?.match(/bilibili\.com\/video\/(BV[a-zA-Z0-9]+)/)
+  if (bv) {
+    const cid = episode.biliCid ? `:${episode.biliCid}` : ''
+    return { ...base, mediaKey: `bili:${bv[1]}${cid}`, kind: 'bilibili', mediaKind: 'video' }
+  }
+  return { ...base, mediaKey: '', kind: 'local', mediaKind: 'video' }
+}
+
 // EpisodePlayer 播放订阅节目：已下载文件走 /media，音频/直链视频走 /podcast-stream，
-// B站节目先取流再走 /bili-stream，全部复用桌面端代理与登录态，手机不直连上游。
+// YouTube/B站走各自官方 iframe，视频由平台 CDN 直接送到手机，不经过桌面代理或 tunnel。
 function EpisodePlayer({ episode, onClose }: { episode: FeedEpisode; onClose: () => void }) {
+  const mediaRef = useRef<HTMLAudioElement | HTMLVideoElement>(null)
   const [source, setSource] = useState<{
     kind: 'audio' | 'video' | 'iframe'
     url: string
   } | null>(null)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
+
+  // 平台 iframe 无法读取进度，只在开始播放时记录一条历史。
+  usePlaybackProgress(
+    mediaRef,
+    historyInputOf(episode),
+    source?.kind === 'audio' || source?.kind === 'video',
+  )
 
   useEffect(() => {
     let cancelled = false
@@ -598,9 +664,7 @@ function EpisodePlayer({ episode, onClose }: { episode: FeedEpisode; onClose: ()
       }
       const bv = episode.link?.match(/bilibili\.com\/video\/(BV[a-zA-Z0-9]+)/)
       if (bv) {
-        const res = await api.biliStream(bv[1], episode.biliCid)
-        if (!res.ok || !res.url) throw new Error(res.error || '获取播放地址失败')
-        return { kind: 'video' as const, url: `${location.origin}${res.url}` }
+        return { kind: 'iframe' as const, url: bilibiliEmbedURL(bv[1], episode.biliCid) }
       }
       throw new Error('该节目没有可播放的媒体地址')
     }
@@ -635,14 +699,15 @@ function EpisodePlayer({ episode, onClose }: { episode: FeedEpisode; onClose: ()
       {error && <p className="m-error">{error}</p>}
       {source?.kind === 'iframe' ? (
         <iframe
-          className="m-youtube"
+          className="m-video-frame"
           src={source.url}
-          title={episode.title || 'YouTube 视频'}
+          title={episode.title || '视频播放器'}
           allow="accelerometer; autoplay; encrypted-media; gyroscope; picture-in-picture; fullscreen"
           allowFullScreen
         />
       ) : source?.kind === 'video' ? (
         <video
+          ref={mediaRef as React.RefObject<HTMLVideoElement>}
           className="m-media"
           src={source.url}
           controls
@@ -651,7 +716,14 @@ function EpisodePlayer({ episode, onClose }: { episode: FeedEpisode; onClose: ()
           onError={playError}
         />
       ) : source ? (
-        <audio className="m-audio" src={source.url} controls autoPlay onError={playError} />
+        <audio
+          ref={mediaRef as React.RefObject<HTMLAudioElement>}
+          className="m-audio"
+          src={source.url}
+          controls
+          autoPlay
+          onError={playError}
+        />
       ) : null}
       {episode.description && <p className="m-feed-desc">{episode.description}</p>}
     </div>
@@ -855,7 +927,13 @@ function playHistoryEntry(entry: HistoryEntry): {
     link: entry.sourceUrl || '',
   }
   if (entry.kind === 'podcast') {
-    // 历史里的 mediaKey 是上游音频直链，用 episodeId 走 /podcast-stream 由桌面代理
+    // 已下载节目用本地路径播放；在线节目用 episodeId 走 /podcast-stream 由桌面代理。
+    if (!/^https?:\/\//i.test(entry.mediaKey)) {
+      return { episode: { ...base, localPath: entry.mediaKey } }
+    }
+    if (entry.mediaKind === 'video') {
+      return { episode: { ...base, mediaUrl: entry.mediaKey } }
+    }
     return { episode: { ...base, audioUrl: entry.mediaKey } }
   }
   if (entry.kind === 'youtube') {
@@ -926,6 +1004,7 @@ export default function App() {
         <button
           className="m-button"
           onClick={() => {
+            void logout()
             clearStoredCode()
             setAuthorized(false)
           }}

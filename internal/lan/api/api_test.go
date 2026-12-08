@@ -3,6 +3,7 @@ package api
 import (
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -318,6 +319,118 @@ func TestAPIFeedImageValidation(t *testing.T) {
 	// setupAPITestService 未注入 Feed，合法 URL 应走到 503
 	if got := call("/api/feed-image?url=" + url.QueryEscape("https://i0.hdslb.com/x.jpg")); got != http.StatusServiceUnavailable {
 		t.Fatalf("valid url without feed service status = %d, want 503", got)
+	}
+}
+
+// 手机端评分必须真正应用 SM-2 排期，而不只是写一条 review_logs。
+func TestAPIReviewSubmitAppliesSRS(t *testing.T) {
+	s, handler := setupAPITestService(t)
+	token := s.IssueToken()
+	words := study.NewWordService(nil)
+	id := words.DbWordsAdd(study.Word{Word: "dueword", NextReview: "2000-01-01", EFactor: 2.5})
+	if id == 0 {
+		t.Fatal("DbWordsAdd returned 0")
+	}
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/review/%d", id), strings.NewReader(`{"quality":4}`))
+	req.AddCookie(&http.Cookie{Name: AuthCookieName, Value: token})
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("review status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+
+	got := words.DbWordsList()
+	if len(got) != 1 {
+		t.Fatalf("words len = %d, want 1", len(got))
+	}
+	if got[0].Repetitions != 1 || got[0].Interval != 1 || got[0].Level != 3 || got[0].NextReview == "2000-01-01" {
+		t.Fatalf("评分后 SRS 字段未更新: %+v", got[0])
+	}
+
+	// 不存在的词返回 404，而不是静默成功。
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/review/999999", strings.NewReader(`{"quality":4}`))
+	req.AddCookie(&http.Cookie{Name: AuthCookieName, Value: token})
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("missing word status = %d, want 404", rec.Code)
+	}
+}
+
+// 手机端播放需要能创建历史记录；原有的 POST /api/history/{key} 只更新已有行。
+func TestAPIHistoryUpsertAndProgress(t *testing.T) {
+	s, handler := setupAPITestService(t)
+	token := s.IssueToken()
+	call := func(method, path, body string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.AddCookie(&http.Cookie{Name: AuthCookieName, Value: token})
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	rec := call(http.MethodPost, "/api/history", `{"mediaKey":"/tmp/mobile.mp3","kind":"local","mediaKind":"audio","title":"手机播放","position":12,"duration":100}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("history upsert status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+
+	var entries []content.HistoryEntry
+	rec = call(http.MethodGet, "/api/history", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("history list status = %d", rec.Code)
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &entries); err != nil {
+		t.Fatalf("history JSON: %v, body = %s", err, rec.Body.String())
+	}
+	if len(entries) != 1 || entries[0].MediaKey != "/tmp/mobile.mp3" || entries[0].Title != "手机播放" || entries[0].Position != 12 {
+		t.Fatalf("upserted history = %+v", entries)
+	}
+
+	rec = call(http.MethodPost, "/api/history/"+url.QueryEscape("/tmp/mobile.mp3"), `{"position":42,"duration":100}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("progress status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	rec = call(http.MethodGet, "/api/history", "")
+	if err := json.Unmarshal(rec.Body.Bytes(), &entries); err != nil {
+		t.Fatalf("history JSON: %v", err)
+	}
+	if len(entries) != 1 || entries[0].Position != 42 {
+		t.Fatalf("updated position = %+v", entries)
+	}
+
+	// 手机端续播需要按 mediaKey 读取单条进度。
+	var one content.HistoryEntry
+	rec = call(http.MethodGet, "/api/history/"+url.QueryEscape("/tmp/mobile.mp3"), "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("history get status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &one); err != nil {
+		t.Fatalf("history get JSON: %v", err)
+	}
+	if one.MediaKey != "/tmp/mobile.mp3" || one.Position != 42 || one.Duration != 100 {
+		t.Fatalf("history get = %+v", one)
+	}
+	// 不存在的条目返回空结构（position 为 0），不报错。
+	rec = call(http.MethodGet, "/api/history/"+url.QueryEscape("/tmp/missing.mp3"), "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("missing history get status = %d", rec.Code)
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &one); err != nil {
+		t.Fatalf("missing history get JSON: %v", err)
+	}
+	if one.Position != 0 {
+		t.Fatalf("missing history position = %v, want 0", one.Position)
+	}
+
+	for _, body := range []string{
+		`{"mediaKey":"","kind":"local"}`,
+		`{"mediaKey":"/tmp/x","kind":"unknown"}`,
+		`{"mediaKey":"/tmp/x","kind":"local","position":-1}`,
+	} {
+		if rec := call(http.MethodPost, "/api/history", body); rec.Code != http.StatusBadRequest {
+			t.Fatalf("body %s status = %d, want 400", body, rec.Code)
+		}
 	}
 }
 
