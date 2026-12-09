@@ -266,7 +266,23 @@ function Player({
   const [subtitles, setSubtitles] = useState<SubtitleItem[]>([])
   const [currentTime, setCurrentTime] = useState(0)
   const [error, setError] = useState('')
+  const [transcribeState, setTranscribeState] = useState<'idle' | 'running' | 'done' | 'failed'>(
+    'idle',
+  )
+  const [transcribeError, setTranscribeError] = useState('')
+  const transcribePollRef = useRef<number | null>(null)
+  const transcribeActiveRef = useRef(true)
   const isVideo = file.type === 'video'
+
+  // 拉取字幕；transcribe 完成后用它刷新，让新字幕立即显示。
+  const refreshSubtitles = useCallback(async () => {
+    try {
+      const subs = await api.subtitles(file.path)
+      setSubtitles(subs || [])
+    } catch {
+      setSubtitles([])
+    }
+  }, [file.path])
 
   usePlaybackProgress(
     mediaRef,
@@ -279,9 +295,58 @@ function Player({
     true,
   )
 
+  // 停止轮询，组件卸载或切换素材时调用，避免状态写到已卸载组件。
+  const stopPolling = useCallback(() => {
+    if (transcribePollRef.current !== null) {
+      window.clearTimeout(transcribePollRef.current)
+      transcribePollRef.current = null
+    }
+  }, [])
+
+  // 轮询转录状态：running 时隔 1.5s 再查；done 时重新拉字幕；failed 显示原因。
+  const pollTranscribeStatus = useCallback(() => {
+    const check = async () => {
+      if (!transcribeActiveRef.current) return
+      try {
+        const status = await api.transcribeStatus(file.path)
+        if (!transcribeActiveRef.current) return
+        if (status.status === 'running') {
+          transcribePollRef.current = window.setTimeout(() => void check(), 1500)
+          return
+        }
+        setTranscribeState(status.status)
+        if (status.status === 'done') {
+          setTranscribeError('')
+          await refreshSubtitles()
+        } else if (status.status === 'failed') {
+          setTranscribeError(status.error || '转录失败，请重试')
+        }
+      } catch {
+        if (transcribeActiveRef.current) {
+          setTranscribeState('failed')
+          setTranscribeError('无法获取转录状态，请确认桌面服务在运行')
+        }
+      }
+    }
+    void check()
+  }, [file.path, refreshSubtitles])
+
+  const startTranscribe = async () => {
+    setTranscribeState('running')
+    setTranscribeError('')
+    try {
+      await api.transcribe(file.path)
+      await pollTranscribeStatus()
+    } catch {
+      setTranscribeState('failed')
+      setTranscribeError('触发转录失败，请确认桌面服务在运行')
+    }
+  }
+
   useEffect(() => {
     let cancelled = false
-    api
+    transcribeActiveRef.current = true
+    void api
       .subtitles(file.path)
       .then((subs) => {
         if (!cancelled) setSubtitles(subs || [])
@@ -289,10 +354,21 @@ function Player({
       .catch(() => {
         if (!cancelled) setSubtitles([])
       })
+    // 已有转录任务在跑时（如重开页面），接续轮询。
+    void api
+      .transcribeStatus(file.path)
+      .then((status) => {
+        if (cancelled || status.status !== 'running') return
+        setTranscribeState('running')
+        void pollTranscribeStatus()
+      })
+      .catch(() => {})
     return () => {
       cancelled = true
+      transcribeActiveRef.current = false
+      stopPolling()
     }
-  }, [file.path])
+  }, [file.path, pollTranscribeStatus, stopPolling])
 
   const activeIndex = useMemo(() => {
     for (let i = 0; i < subtitles.length; i++) {
@@ -375,6 +451,27 @@ function Player({
         ) : (
           <span className="m-meta">{subtitles.length ? '等待字幕…' : '该材料暂无字幕'}</span>
         )}
+        <div className="m-transcribe-bar">
+          <button
+            className="m-button"
+            disabled={transcribeState === 'running'}
+            onClick={() => void startTranscribe()}
+          >
+            {transcribeState === 'running' ? (
+              <>
+                <RotateCw className="m-spin" size={14} /> 转录中…
+              </>
+            ) : (
+              <>
+                <RotateCw size={14} /> {subtitles.length ? '重新转录' : '转录字幕'}
+              </>
+            )}
+          </button>
+          {transcribeState === 'running' && (
+            <span className="m-meta">转录在桌面端进行，完成后自动更新</span>
+          )}
+          {transcribeState === 'failed' && <span className="m-error">{transcribeError}</span>}
+        </div>
       </div>
       {error && <p className="m-error">{error}</p>}
       {subtitles.length > 0 && (

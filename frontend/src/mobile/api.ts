@@ -239,6 +239,15 @@ export const api = {
   library: () => request<{ files: LibraryFile[]; folders: unknown[] }>('/api/library'),
   subtitles: (path: string) =>
     request<SubtitleItem[]>(`/api/subtitles?path=${encodeURIComponent(path)}`),
+  transcribe: (path: string) =>
+    request<{ accepted: boolean; alreadyRunning?: boolean }>(
+      `/api/transcribe?path=${encodeURIComponent(path)}`,
+      { method: 'POST' },
+    ),
+  transcribeStatus: (path: string) =>
+    request<{ status: 'idle' | 'running' | 'done' | 'failed'; error?: string; count?: number }>(
+      `/api/transcribe/status?path=${encodeURIComponent(path)}`,
+    ),
   read: (path: string) => request<ReadResult>(`/api/read?path=${encodeURIComponent(path)}`),
   words: () => request<Word[]>('/api/words'),
   review: () => request<Word[]>('/api/review'),

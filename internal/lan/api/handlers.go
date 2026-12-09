@@ -46,19 +46,21 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/api/logout", s.HandleLogout)
 
 	routes := map[string]http.HandlerFunc{
-		"/api/library":       s.handleLibrary,
-		"/api/subtitles":     s.handleSubtitles,
-		"/api/words":         s.handleWords,
-		"/api/review":        s.handleReview,
-		"/api/history":       s.handleHistory,
-		"/api/favorites":     s.handleFavorites,
-		"/api/tts":           s.handleTTS,
-		"/api/feeds":         s.handleFeeds,
-		"/api/feed/episodes": s.handleFeedEpisodes,
-		"/api/bili-stream":   s.handleFeedBiliStream,
-		"/api/bili-info":     s.handleFeedBiliInfo,
-		"/api/feed-image":    s.handleFeedImage,
-		"/api/read":          s.handleRead,
+		"/api/library":           s.handleLibrary,
+		"/api/subtitles":         s.handleSubtitles,
+		"/api/words":             s.handleWords,
+		"/api/review":            s.handleReview,
+		"/api/history":           s.handleHistory,
+		"/api/favorites":         s.handleFavorites,
+		"/api/tts":               s.handleTTS,
+		"/api/feeds":             s.handleFeeds,
+		"/api/feed/episodes":     s.handleFeedEpisodes,
+		"/api/bili-stream":       s.handleFeedBiliStream,
+		"/api/bili-info":         s.handleFeedBiliInfo,
+		"/api/feed-image":        s.handleFeedImage,
+		"/api/read":              s.handleRead,
+		"/api/transcribe":        s.handleTranscribe,
+		"/api/transcribe/status": s.handleTranscribeStatus,
 	}
 	for path, handler := range routes {
 		mux.Handle(path, s.AuthMiddleware(http.HandlerFunc(handler)))

@@ -876,6 +876,40 @@ button {
   cursor: pointer;
 }
 
+.m-transcribe-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.m-transcribe-bar .m-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 0 12px;
+  font-size: 13px;
+}
+
+.m-spin {
+  animation: m-spin 1s linear infinite;
+}
+
+@keyframes m-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .m-spin {
+    animation: none;
+  }
+}
+
 .m-subtitle-line:last-child {
   border-bottom: 0;
 }

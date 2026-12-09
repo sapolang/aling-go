@@ -44,9 +44,18 @@ type Deps struct {
 	Feed       *content.FeedService
 	PDF        *content.PDFService
 	WebArticle *content.WebArticleService
+	// Transcriber 提供本地媒体转录能力，复用桌面端的 WhisperService。
+	// 为 nil 时不提供转录接口。
+	Transcriber Transcriber
 	// LookupPhonetic 从词库查单词音标，用于补全生词表里缺失的 phonetic。
 	// 为 nil 时不补全。
 	LookupPhonetic func(word string) string
+}
+
+// Transcriber 是转录能力的窄接口，让手机端接口只依赖需要的方法，
+// 也便于测试时注入假实现。
+type Transcriber interface {
+	TranscribeAt(filePath string, playPosition float64) ([]content.SubtitleItem, error)
 }
 
 type failState struct {
@@ -65,6 +74,17 @@ type Server struct {
 	code       string
 	signingKey []byte
 	fails      map[string]*failState
+
+	// transcribeMu 保护 transcribeJobs：手机端触发的异步转录状态，按媒体路径索引。
+	transcribeMu   sync.RWMutex
+	transcribeJobs map[string]*transcribeJob
+}
+
+// transcribeJob 记录一次异步转录的状态，供手机端轮询。
+type transcribeJob struct {
+	Status string `json:"status"` // running / done / failed
+	Error  string `json:"error,omitempty"`
+	Count  int    `json:"count,omitempty"`
 }
 
 // New 创建白名单接口服务。useHTTPS 为 nil 时按 HTTP 处理。
@@ -72,7 +92,11 @@ func New(deps Deps, useHTTPS func() bool) *Server {
 	if useHTTPS == nil {
 		useHTTPS = func() bool { return false }
 	}
-	return &Server{deps: deps, useHTTPS: useHTTPS, fails: make(map[string]*failState)}
+	return &Server{
+		deps: deps, useHTTPS: useHTTPS,
+		fails:          make(map[string]*failState),
+		transcribeJobs: make(map[string]*transcribeJob),
+	}
 }
 
 // SetCredentials 更新访问码与签名密钥，轮换后旧 Cookie 全部失效，并清空失败计数。

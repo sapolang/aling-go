@@ -137,15 +137,16 @@ func registerServices(app *application.App, dataDir string, store *config.Store,
 		fatal("sub frontend dist: %v", err)
 	}
 	lanSvc := lan.NewService(app.Logger, dataDir, store, distFS, lan.Deps{
-		Media:      mediaSvc,
-		Library:    librarySvc,
-		History:    historySvc,
-		Words:      wordSvc,
-		Favorites:  favoriteSvc,
-		TTS:        ttsSvc,
-		Feed:       feedSvc,
-		PDF:        pdfSvc,
-		WebArticle: webArticleSvc,
+		Media:       mediaSvc,
+		Library:     librarySvc,
+		History:     historySvc,
+		Words:       wordSvc,
+		Favorites:   favoriteSvc,
+		TTS:         ttsSvc,
+		Feed:        feedSvc,
+		PDF:         pdfSvc,
+		WebArticle:  webArticleSvc,
+		Transcriber: whisperSvc,
 		LookupPhonetic: func(word string) string {
 			if entry := dict.Lookup(word); entry != nil {
 				return entry.Phonetic
