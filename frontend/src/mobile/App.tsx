@@ -1,4 +1,31 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type RefObject,
+  type TouchEvent,
+} from 'react'
+import {
+  BookOpen,
+  ChevronLeft,
+  ChevronRight,
+  FileText,
+  Film,
+  FolderOpen,
+  Globe2,
+  History,
+  Music2,
+  Pause,
+  Play,
+  RotateCcw,
+  RotateCw,
+  Rss,
+  Search,
+  X,
+} from 'lucide-react'
 import {
   api,
   authenticate,
@@ -26,6 +53,27 @@ import { getSpeakingKey, speak, stopSpeaking } from './tts'
 
 type Tab = 'library' | 'words' | 'history' | 'feeds'
 
+// 推入层用判别联合表示，返回行为由 kind 决定：媒体层最小化续播，其余层直接关闭。
+type Layer =
+  | { kind: 'player'; file: LibraryFile; title: string }
+  | { kind: 'read'; file: LibraryFile; title: string }
+  | { kind: 'episode'; episode: FeedEpisode; title: string }
+  | { kind: 'episodeList'; feed: Feed; title: string }
+
+const pageMeta: Record<Tab, { title: string; subtitle: string }> = {
+  library: { title: '素材', subtitle: '随手听，随时学' },
+  words: { title: '生词', subtitle: '积累每一个新词' },
+  history: { title: '记录', subtitle: '最近的学习轨迹' },
+  feeds: { title: '订阅', subtitle: '你关注的节目' },
+}
+
+const tabItems = [
+  { key: 'library' as Tab, label: '素材', icon: FolderOpen },
+  { key: 'words' as Tab, label: '生词', icon: BookOpen },
+  { key: 'history' as Tab, label: '记录', icon: History },
+  { key: 'feeds' as Tab, label: '订阅', icon: Rss },
+]
+
 function formatTime(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds < 0) return '0:00'
   const total = Math.floor(seconds)
@@ -34,6 +82,110 @@ function formatTime(seconds: number): string {
   const s = total % 60
   const mm = h > 0 ? String(m).padStart(2, '0') : String(m)
   return `${h > 0 ? `${h}:` : ''}${mm}:${String(s).padStart(2, '0')}`
+}
+
+// 自建播放控件，替换浏览器原生 controls。进度、状态全部从媒体元素同步，
+// 与迷你条共用同一个 ref，因此最小化后仍可控制同一段播放。
+function MediaControls({ mediaRef }: { mediaRef: RefObject<HTMLMediaElement> }) {
+  const [playing, setPlaying] = useState(false)
+  const [current, setCurrent] = useState(0)
+  const [duration, setDuration] = useState(0)
+
+  useEffect(() => {
+    const el = mediaRef.current
+    if (!el) return
+    const sync = () => {
+      setCurrent(el.currentTime)
+      setDuration(Number.isFinite(el.duration) ? el.duration : 0)
+    }
+    const onPlay = () => setPlaying(true)
+    const onPause = () => setPlaying(false)
+    el.addEventListener('timeupdate', sync)
+    el.addEventListener('loadedmetadata', sync)
+    el.addEventListener('durationchange', sync)
+    el.addEventListener('play', onPlay)
+    el.addEventListener('pause', onPause)
+    sync()
+    return () => {
+      el.removeEventListener('timeupdate', sync)
+      el.removeEventListener('loadedmetadata', sync)
+      el.removeEventListener('durationchange', sync)
+      el.removeEventListener('play', onPlay)
+      el.removeEventListener('pause', onPause)
+    }
+  }, [mediaRef])
+
+  const toggle = () => {
+    const el = mediaRef.current
+    if (!el) return
+    if (el.paused) void el.play().catch(() => {})
+    else el.pause()
+  }
+
+  const skip = (delta: number) => {
+    const el = mediaRef.current
+    if (!el) return
+    el.currentTime = Math.max(0, Math.min(el.duration || 0, el.currentTime + delta))
+    setCurrent(el.currentTime)
+  }
+
+  const onSeek = (e: ChangeEvent<HTMLInputElement>) => {
+    const el = mediaRef.current
+    if (!el || !duration) return
+    el.currentTime = (Number(e.target.value) / 100) * duration
+    setCurrent(el.currentTime)
+  }
+
+  const progress = duration > 0 ? (current / duration) * 100 : 0
+
+  return (
+    <div className="m-controls">
+      <input
+        className="m-scrub"
+        type="range"
+        min={0}
+        max={100}
+        step={0.5}
+        value={progress}
+        onChange={onSeek}
+        aria-label="播放进度"
+      />
+      <div className="m-control-times">
+        <span>{formatTime(current)}</span>
+        <span>{formatTime(duration)}</span>
+      </div>
+      <div className="m-control-row">
+        <button className="m-skip" onClick={() => skip(-15)} aria-label="后退 15 秒">
+          <RotateCcw size={22} />
+          <span>15</span>
+        </button>
+        <button className="m-play" onClick={toggle} aria-label={playing ? '暂停' : '播放'}>
+          {playing ? (
+            <Pause size={26} fill="currentColor" />
+          ) : (
+            <Play size={26} fill="currentColor" />
+          )}
+        </button>
+        <button className="m-skip" onClick={() => skip(15)} aria-label="前进 15 秒">
+          <RotateCw size={22} />
+          <span>15</span>
+        </button>
+      </div>
+    </div>
+  )
+}
+
+function LoadingCards({ count = 3 }: { count?: number }) {
+  return (
+    <div className="m-skeletons" aria-hidden="true">
+      {Array.from({ length: count }, (_, i) => (
+        <div className="m-card m-skeleton-card" key={i}>
+          <div className="m-skeleton-bar m-skeleton-title" />
+          <div className="m-skeleton-bar m-skeleton-meta" />
+        </div>
+      ))}
+    </div>
+  )
 }
 
 function AuthGate({ onSuccess }: { onSuccess: () => void }) {
@@ -89,7 +241,13 @@ function AuthGate({ onSuccess }: { onSuccess: () => void }) {
   )
 }
 
-function Player({ file, onClose }: { file: LibraryFile; onClose: () => void }) {
+function Player({
+  file,
+  onMediaRef,
+}: {
+  file: LibraryFile
+  onMediaRef: (el: HTMLMediaElement | null) => void
+}) {
   const mediaRef = useRef<HTMLAudioElement | HTMLVideoElement>(null)
   const [subtitles, setSubtitles] = useState<SubtitleItem[]>([])
   const [currentTime, setCurrentTime] = useState(0)
@@ -146,15 +304,14 @@ function Player({ file, onClose }: { file: LibraryFile; onClose: () => void }) {
     setCurrentTime(time)
   }
 
+  useEffect(() => {
+    onMediaRef(mediaRef.current)
+    return () => onMediaRef(null)
+  }, [onMediaRef])
+
   const source = mediaURL(file.path)
   return (
     <div>
-      <div className="m-row" style={{ marginBottom: 12 }}>
-        <div className="m-name">{file.name}</div>
-        <button className="m-button" onClick={onClose}>
-          关闭
-        </button>
-      </div>
       {isVideo ? (
         <video
           ref={mediaRef as React.RefObject<HTMLVideoElement>}
@@ -166,13 +323,15 @@ function Player({ file, onClose }: { file: LibraryFile; onClose: () => void }) {
           onError={() => setError('媒体加载失败，请确认桌面服务正在运行')}
         />
       ) : (
-        <audio
-          ref={mediaRef as React.RefObject<HTMLAudioElement>}
-          src={source}
-          controls
-          onTimeUpdate={onTimeUpdate}
-          onError={() => setError('媒体加载失败，请确认桌面服务正在运行')}
-        />
+        <>
+          <audio
+            ref={mediaRef as React.RefObject<HTMLAudioElement>}
+            src={source}
+            onTimeUpdate={onTimeUpdate}
+            onError={() => setError('媒体加载失败，请确认桌面服务正在运行')}
+          />
+          <MediaControls mediaRef={mediaRef} />
+        </>
       )}
       <div className="m-subtitle">
         {active ? (
@@ -210,6 +369,15 @@ const FILE_TYPE_LABELS: Record<string, string> = {
   web: '网页',
 }
 
+// 素材与记录共用的类型视觉，避免两个页面各写一套映射。
+function MediaIcon({ kind }: { kind: string }) {
+  if (kind === 'video' || kind === 'youtube' || kind === 'bilibili') return <Film size={22} />
+  if (kind === 'audio' || kind === 'podcast') return <Music2 size={22} />
+  if (kind === 'web') return <Globe2 size={22} />
+  if (kind === 'pdf') return <FileText size={22} />
+  return <Play size={22} />
+}
+
 function LibraryView({
   onPlay,
   onRead,
@@ -239,48 +407,45 @@ function LibraryView({
     }
   }, [])
 
-  if (loading) return <p className="m-hint">加载中…</p>
+  if (loading) return <LoadingCards />
   if (error) return <p className="m-error">{error}</p>
   if (files.length === 0) return <p className="m-hint">媒体库为空，请先在桌面端导入材料。</p>
 
   return (
     <div>
-      {files.map((file) => (
-        <div className="m-card" key={file.path}>
-          <div className="m-row">
-            <div style={{ minWidth: 0 }}>
-              <div className="m-name" style={{ whiteSpace: 'normal' }}>
-                {file.name}
-              </div>
+      {files.map((file) => {
+        const reading = file.type === 'pdf' || file.type === 'web'
+        return (
+          <div className="m-card m-media-item" key={file.path}>
+            {file.type === 'video' ? (
+              <img className="m-media-thumb" src={thumbnailURL(file.path)} alt="" loading="lazy" />
+            ) : (
+              <span className="m-media-icon" data-type={file.type}>
+                <MediaIcon kind={file.type} />
+              </span>
+            )}
+            <div className="m-media-info">
+              <div className="m-media-title">{file.name}</div>
               <div className="m-meta">
                 {FILE_TYPE_LABELS[file.type] || file.type || '未知类型'}
                 {file.lastPosition ? ` · 上次 ${formatTime(file.lastPosition)}` : ''}
               </div>
             </div>
-            {file.type === 'pdf' || file.type === 'web' ? (
-              <button className="m-button m-button-primary" onClick={() => onRead(file)}>
-                阅读
-              </button>
-            ) : (
-              <button className="m-button m-button-primary" onClick={() => onPlay(file)}>
-                播放
-              </button>
-            )}
+            <button
+              className="m-media-action"
+              aria-label={reading ? '阅读' : '播放'}
+              onClick={() => (reading ? onRead(file) : onPlay(file))}
+            >
+              {reading ? <BookOpen size={20} /> : <Play size={20} fill="currentColor" />}
+            </button>
           </div>
-          {file.type === 'video' && (
-            <img
-              src={thumbnailURL(file.path)}
-              alt=""
-              style={{ width: '100%', borderRadius: 8, marginTop: 10 }}
-            />
-          )}
-        </div>
-      ))}
+        )
+      })}
     </div>
   )
 }
 
-function ReadView({ file, onClose }: { file: LibraryFile; onClose: () => void }) {
+function ReadView({ file }: { file: LibraryFile }) {
   const [result, setResult] = useState<ReadResult | null>(null)
   const [error, setError] = useState('')
 
@@ -306,17 +471,9 @@ function ReadView({ file, onClose }: { file: LibraryFile; onClose: () => void })
 
   return (
     <div>
-      <div className="m-row" style={{ marginBottom: 12 }}>
-        <button className="m-button" onClick={onClose}>
-          ← 返回
-        </button>
-        <div className="m-name" style={{ minWidth: 0, textAlign: 'right' }}>
-          {result?.kind === 'pdf' ? 'PDF 阅读' : '网页阅读'}
-        </div>
-      </div>
       {error && <p className="m-error">{error}</p>}
       {!result && !error ? (
-        <p className="m-hint">正在加载正文…</p>
+        <LoadingCards count={4} />
       ) : result ? (
         <>
           {result.title && <h2 className="m-read-title">{result.title}</h2>}
@@ -417,7 +574,7 @@ function WordsView() {
     }
   }
 
-  if (loading) return <p className="m-hint">加载中…</p>
+  if (loading) return <LoadingCards />
   if (error) return <p className="m-error">{error}</p>
 
   const source = mode === 'all' ? allWords : reviewWords
@@ -434,12 +591,15 @@ function WordsView() {
   return (
     <div>
       <div className="m-words-toolbar">
-        <input
-          className="m-input"
-          placeholder="搜索单词、释义或标签"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-        />
+        <label className="m-search">
+          <Search size={18} />
+          <input
+            type="search"
+            placeholder="搜索单词、释义或标签"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+        </label>
         <div className="m-segment">
           <button data-active={mode === 'all'} onClick={() => setMode('all')}>
             全部 {allWords.length}
@@ -461,26 +621,29 @@ function WordsView() {
       ) : (
         <>
           {visible.map((word) => (
-            <div className="m-card" key={word.id}>
-              <div className="m-word-head">
-                <button
-                  className="m-speak"
-                  data-active={getSpeakingKey() === `word-${word.id}`}
-                  title="朗读"
-                  onClick={() =>
-                    void speak(word.word, `word-${word.id}`, () => forceSpeakUpdate((n) => n + 1))
-                  }
-                >
-                  <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor">
-                    <path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z" />
-                  </svg>
-                </button>
-                <span className="m-word">{word.word}</span>
-                {word.phonetic && <span className="m-phonetic">{word.phonetic}</span>}
+            <div className="m-card m-word-card" key={word.id}>
+              <div className="m-word-top">
+                <div className="m-word-main">
+                  <span className="m-word">{word.word}</span>
+                  <button
+                    className="m-speak"
+                    data-active={getSpeakingKey() === `word-${word.id}`}
+                    title="朗读"
+                    aria-label={`朗读 ${word.word}`}
+                    onClick={() =>
+                      void speak(word.word, `word-${word.id}`, () => forceSpeakUpdate((n) => n + 1))
+                    }
+                  >
+                    <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor">
+                      <path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z" />
+                    </svg>
+                  </button>
+                </div>
                 <span className="m-level" data-level={word.level}>
                   {LEVEL_LABELS[word.level] ?? '待学习'}
                 </span>
               </div>
+              {word.phonetic && <div className="m-phonetic">{word.phonetic}</div>}
               {word.definition && <div className="m-definition">{word.definition}</div>}
               {word.example && <div className="m-example">{word.example}</div>}
               <div className="m-word-foot">
@@ -501,6 +664,7 @@ function WordsView() {
                   {GRADE_OPTIONS.map((option) => (
                     <button
                       key={option.grade}
+                      data-grade={option.grade}
                       disabled={submitted === word.id}
                       onClick={() => void grade(word.id, option.grade)}
                     >
@@ -544,13 +708,28 @@ function HistoryView({ onPlay }: { onPlay: (entry: HistoryEntry) => void }) {
 
   return (
     <div>
-      {items.map((item) => (
-        <div className="m-card" key={item.mediaKey}>
-          <div className="m-row">
-            <div style={{ minWidth: 0 }}>
-              <div className="m-name" style={{ whiteSpace: 'normal' }}>
-                {item.title || item.mediaKey}
-              </div>
+      {items.map((item) => {
+        const progress =
+          item.duration > 0 ? Math.min(100, (item.position / item.duration) * 100) : 0
+        return (
+          <div className="m-card m-media-item" key={item.mediaKey}>
+            {item.cover ? (
+              <img
+                className="m-media-thumb"
+                src={feedImageURL(item.cover)}
+                alt=""
+                loading="lazy"
+                onError={(e) => {
+                  ;(e.currentTarget as HTMLImageElement).style.visibility = 'hidden'
+                }}
+              />
+            ) : (
+              <span className="m-media-icon" data-type={item.kind}>
+                <MediaIcon kind={item.kind} />
+              </span>
+            )}
+            <div className="m-media-info">
+              <div className="m-media-title">{item.title || item.mediaKey}</div>
               <div className="m-meta">
                 {item.kind === 'web'
                   ? '网页文章'
@@ -561,17 +740,26 @@ function HistoryView({ onPlay }: { onPlay: (entry: HistoryEntry) => void }) {
                       : item.kind === 'podcast'
                         ? '播客'
                         : '本地素材'}
-                {item.position > 0 ? ` · 上次 ${formatTime(item.position)}` : ''}
+                {item.duration > 0 ? ` · ${formatTime(item.duration)}` : ''}
               </div>
+              {progress > 0 && (
+                <div
+                  className="m-progress"
+                  role="img"
+                  aria-label={`已播放 ${Math.round(progress)}%`}
+                >
+                  <span style={{ width: `${progress}%` }} />
+                </div>
+              )}
             </div>
             {item.kind !== 'web' && (
-              <button className="m-button m-button-primary" onClick={() => onPlay(item)}>
-                播放
+              <button className="m-media-action" aria-label="继续播放" onClick={() => onPlay(item)}>
+                <Play size={20} fill="currentColor" />
               </button>
             )}
           </div>
-        </div>
-      ))}
+        )
+      })}
       {items.some((item) => item.kind === 'web') && (
         <p className="m-hint">网页文章请在桌面端打开。</p>
       )}
@@ -627,7 +815,13 @@ function historyInputOf(episode: FeedEpisode): PlaybackInput {
 
 // EpisodePlayer 播放订阅节目：已下载文件走 /media，音频/直链视频走 /podcast-stream，
 // YouTube/B站走各自官方 iframe，视频由平台 CDN 直接送到手机，不经过桌面代理或 tunnel。
-function EpisodePlayer({ episode, onClose }: { episode: FeedEpisode; onClose: () => void }) {
+function EpisodePlayer({
+  episode,
+  onMediaRef,
+}: {
+  episode: FeedEpisode
+  onMediaRef: (el: HTMLMediaElement | null) => void
+}) {
   const mediaRef = useRef<HTMLAudioElement | HTMLVideoElement>(null)
   const biliBVID = episode.link?.match(/bilibili\.com\/video\/(BV[a-zA-Z0-9]+)/)?.[1] ?? ''
   // B站节目先解析 cid 再写历史，保证 key 与桌面端 bili:<bvid>:<cid> 一致，
@@ -653,6 +847,12 @@ function EpisodePlayer({ episode, onClose }: { episode: FeedEpisode; onClose: ()
 
   // 平台 iframe 无法读取进度，只在开始播放时记录一条历史。
   usePlaybackProgress(mediaRef, historyInput, source?.kind === 'audio' || source?.kind === 'video')
+
+  useEffect(() => {
+    // iframe 来源没有可控制的媒体元素，迷你条此时只做展开入口。
+    onMediaRef(source?.kind === 'iframe' ? null : mediaRef.current)
+    return () => onMediaRef(null)
+  }, [onMediaRef, source?.kind])
 
   useEffect(() => {
     let cancelled = false
@@ -711,14 +911,6 @@ function EpisodePlayer({ episode, onClose }: { episode: FeedEpisode; onClose: ()
 
   return (
     <div>
-      <div className="m-row" style={{ marginBottom: 12 }}>
-        <div className="m-name" style={{ minWidth: 0, whiteSpace: 'normal' }}>
-          {episode.title || '未命名节目'}
-        </div>
-        <button className="m-button" onClick={onClose}>
-          关闭
-        </button>
-      </div>
       {loading && <p className="m-hint">正在获取播放地址…</p>}
       {error && <p className="m-error">{error}</p>}
       {source?.kind === 'iframe' ? (
@@ -740,29 +932,23 @@ function EpisodePlayer({ episode, onClose }: { episode: FeedEpisode; onClose: ()
           onError={playError}
         />
       ) : source ? (
-        <audio
-          ref={mediaRef as React.RefObject<HTMLAudioElement>}
-          className="m-audio"
-          src={source.url}
-          controls
-          autoPlay
-          onError={playError}
-        />
+        <>
+          <audio
+            ref={mediaRef as React.RefObject<HTMLAudioElement>}
+            className="m-audio"
+            src={source.url}
+            autoPlay
+            onError={playError}
+          />
+          <MediaControls mediaRef={mediaRef} />
+        </>
       ) : null}
       {episode.description && <p className="m-feed-desc">{episode.description}</p>}
     </div>
   )
 }
 
-function EpisodeList({
-  feed,
-  onBack,
-  onPlay,
-}: {
-  feed: Feed
-  onBack: () => void
-  onPlay: (episode: FeedEpisode) => void
-}) {
+function EpisodeList({ feed, onPlay }: { feed: Feed; onPlay: (episode: FeedEpisode) => void }) {
   const [episodes, setEpisodes] = useState<FeedEpisode[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -789,50 +975,44 @@ function EpisodeList({
 
   return (
     <div>
-      <div className="m-row" style={{ marginBottom: 12 }}>
-        <button className="m-button" onClick={onBack}>
-          ← 返回
-        </button>
-        <div className="m-name" style={{ minWidth: 0, textAlign: 'right' }}>
-          {feed.title}
-        </div>
-      </div>
       {error && <p className="m-error">{error}</p>}
       {loading && episodes.length === 0 ? (
-        <p className="m-hint">加载中…</p>
+        <LoadingCards />
       ) : episodes.length === 0 ? (
         <p className="m-hint">该订阅源暂无节目。</p>
       ) : (
         <>
           {episodes.map((ep) => (
-            <div className="m-card" key={ep.id}>
-              {(ep.image || feed.image) && (
+            <div className="m-card m-media-item" key={ep.id}>
+              {ep.image || feed.image ? (
                 <img
-                  className="m-feed-cover"
+                  className="m-media-thumb"
                   src={feedImageURL(ep.image || feed.image)}
                   alt=""
                   loading="lazy"
                   onError={(e) => {
-                    ;(e.currentTarget as HTMLImageElement).style.display = 'none'
+                    ;(e.currentTarget as HTMLImageElement).style.visibility = 'hidden'
                   }}
                 />
+              ) : (
+                <span className="m-media-icon" data-type="podcast">
+                  <Rss size={22} />
+                </span>
               )}
-              <div className="m-name" style={{ whiteSpace: 'normal' }}>
-                {ep.title || '未命名节目'}
+              <div className="m-media-info">
+                <div className="m-media-title">{ep.title || '未命名节目'}</div>
+                <div className="m-meta">
+                  {ep.publishedAt?.slice(0, 10) || '日期未知'}
+                  {formatDuration(ep.duration) ? ` · ${formatDuration(ep.duration)}` : ''}
+                  {ep.audioUrl ? ' · 音频' : ''}
+                  {ep.mediaUrl ? ' · 视频' : ''}
+                  {ep.localPath ? ' · 已下载' : ''}
+                </div>
+                {ep.description && <div className="m-feed-desc">{ep.description}</div>}
               </div>
-              <div className="m-meta">
-                {ep.publishedAt?.slice(0, 10) || '日期未知'}
-                {formatDuration(ep.duration) ? ` · ${formatDuration(ep.duration)}` : ''}
-                {ep.audioUrl ? ' · 音频' : ''}
-                {ep.mediaUrl ? ' · 视频' : ''}
-                {ep.localPath ? ' · 已下载' : ''}
-              </div>
-              {ep.description && <p className="m-feed-desc">{ep.description}</p>}
-              <div className="m-feed-actions">
-                <button className="m-button m-button-primary" onClick={() => onPlay(ep)}>
-                  播放
-                </button>
-              </div>
+              <button className="m-media-action" aria-label="播放" onClick={() => onPlay(ep)}>
+                <Play size={20} fill="currentColor" />
+              </button>
             </div>
           ))}
           {hasMore && (
@@ -850,9 +1030,8 @@ function EpisodeList({
   )
 }
 
-function FeedsView({ onPlay }: { onPlay: (episode: FeedEpisode) => void }) {
+function FeedsView({ onSelectFeed }: { onSelectFeed: (feed: Feed) => void }) {
   const [feeds, setFeeds] = useState<Feed[]>([])
-  const [selected, setSelected] = useState<Feed | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
 
@@ -874,50 +1053,39 @@ function FeedsView({ onPlay }: { onPlay: (episode: FeedEpisode) => void }) {
     }
   }, [])
 
-  if (selected) {
-    return <EpisodeList feed={selected} onBack={() => setSelected(null)} onPlay={onPlay} />
-  }
-  if (loading) return <p className="m-hint">加载中…</p>
+  if (loading) return <LoadingCards />
   if (error) return <p className="m-error">{error}</p>
   if (feeds.length === 0) return <p className="m-hint">暂无订阅源，请先在桌面端「播客」页订阅。</p>
 
   return (
     <div>
-      <p className="m-hint" style={{ marginTop: 0 }}>
-        订阅源 {feeds.length} 个
-      </p>
+      <p className="m-section-label">订阅源 {feeds.length} 个</p>
       {feeds.map((feed) => (
-        <div className="m-card" key={feed.id}>
-          <div className="m-feed-row">
-            {feed.image && (
-              <img
-                className="m-feed-avatar"
-                src={feedImageURL(feed.image)}
-                alt=""
-                loading="lazy"
-                onError={(e) => {
-                  ;(e.currentTarget as HTMLImageElement).style.display = 'none'
-                }}
-              />
-            )}
-            <div style={{ minWidth: 0 }}>
-              <div className="m-name" style={{ whiteSpace: 'normal' }}>
-                {feed.title || feed.url}
-              </div>
-              <div className="m-meta">
-                {feed.episodeCount} 期{feed.lastError ? ` · 上次更新失败` : ''}
-              </div>
-            </div>
-          </div>
-          {feed.description && <p className="m-feed-desc">{feed.description}</p>}
-          <button
-            className="m-button m-button-primary"
-            style={{ marginTop: 10, width: '100%' }}
-            onClick={() => setSelected(feed)}
-          >
-            查看节目
-          </button>
-        </div>
+        <button className="m-card m-feed-item" key={feed.id} onClick={() => onSelectFeed(feed)}>
+          {feed.image ? (
+            <img
+              className="m-feed-avatar"
+              src={feedImageURL(feed.image)}
+              alt=""
+              loading="lazy"
+              onError={(e) => {
+                ;(e.currentTarget as HTMLImageElement).style.visibility = 'hidden'
+              }}
+            />
+          ) : (
+            <span className="m-media-icon">
+              <Rss size={22} />
+            </span>
+          )}
+          <span className="m-media-info">
+            <span className="m-media-title">{feed.title || feed.url}</span>
+            <span className="m-meta">
+              {feed.episodeCount} 期{feed.lastError ? ' · 上次更新失败' : ''}
+            </span>
+            {feed.description && <span className="m-feed-desc">{feed.description}</span>}
+          </span>
+          <ChevronRight className="m-chevron" size={20} />
+        </button>
       ))}
     </div>
   )
@@ -980,24 +1148,84 @@ function playHistoryEntry(entry: HistoryEntry): {
 export default function App() {
   const [authorized, setAuthorized] = useState(() => Boolean(getStoredCode()))
   const [tab, setTab] = useState<Tab>('library')
-  const [playing, setPlaying] = useState<LibraryFile | null>(null)
-  const [reading, setReading] = useState<LibraryFile | null>(null)
-  const [playingEpisode, setPlayingEpisode] = useState<FeedEpisode | null>(null)
+  const [layer, setLayer] = useState<Layer | null>(null)
+  const [minimized, setMinimized] = useState(false)
+  const [mediaPlaying, setMediaPlaying] = useState(false)
+  const mediaRef = useRef<HTMLMediaElement | null>(null)
+  const touchStart = useRef<{ x: number; y: number } | null>(null)
+
+  const onMediaRef = useCallback((el: HTMLMediaElement | null) => {
+    mediaRef.current = el
+  }, [])
+
+  const openLayer = (next: Layer) => {
+    setLayer(next)
+    setMinimized(false)
+  }
 
   const playFromHistory = (entry: HistoryEntry) => {
     const { file, episode } = playHistoryEntry(entry)
-    if (file) setPlaying(file)
-    else if (episode) setPlayingEpisode(episode)
+    if (file) openLayer({ kind: 'player', file, title: file.name })
+    else if (episode) openLayer({ kind: 'episode', episode, title: episode.title || '正在播放' })
   }
 
-  // 播放/阅读视图会替换当前 tab 内容，切 tab 前先退出这些视图，
-  // 否则 tab 状态虽然变了，页面上仍然显示播放器。
-  const switchTab = (value: Tab) => {
-    setReading(null)
-    setPlaying(null)
-    setPlayingEpisode(null)
-    setTab(value)
+  // 媒体层返回时只收起界面、不卸载组件，播放得以继续；其余层直接关闭。
+  const handleBack = useCallback(() => {
+    if (!layer) return
+    if (layer.kind === 'player' || layer.kind === 'episode') {
+      setMinimized(true)
+      return
+    }
+    setLayer(null)
+    setMinimized(false)
+  }, [layer])
+
+  const closeLayer = () => {
+    setLayer(null)
+    setMinimized(false)
   }
+
+  const togglePlay = () => {
+    const el = mediaRef.current
+    if (!el) {
+      setMinimized(false)
+      return
+    }
+    if (el.paused) void el.play().catch(() => {})
+    else el.pause()
+  }
+
+  const onTouchStart = (e: TouchEvent<HTMLDivElement>) => {
+    const touch = e.touches[0]
+    // 只认屏幕左缘起手，避免滚动列表时误触发返回。
+    if (touch.clientX < 60) touchStart.current = { x: touch.clientX, y: touch.clientY }
+  }
+
+  const onTouchEnd = (e: TouchEvent<HTMLDivElement>) => {
+    const start = touchStart.current
+    touchStart.current = null
+    if (!start) return
+    const touch = e.changedTouches[0]
+    if (touch.clientX - start.x > 80 && Math.abs(touch.clientY - start.y) < 60) handleBack()
+  }
+
+  // 同步媒体播放状态给迷你条；媒体元素由推入层异步挂载，依赖 layer 重新绑定。
+  useEffect(() => {
+    const el = mediaRef.current
+    if (!el) {
+      setMediaPlaying(false)
+      return
+    }
+    const onPlay = () => setMediaPlaying(true)
+    const onPause = () => setMediaPlaying(false)
+    el.addEventListener('play', onPlay)
+    el.addEventListener('pause', onPause)
+    setMediaPlaying(!el.paused)
+    return () => {
+      el.removeEventListener('play', onPlay)
+      el.removeEventListener('pause', onPause)
+    }
+  }, [layer, minimized])
 
   // 401 统一处理：访问码轮换或 Cookie 过期后，任意请求都会让活跃会话回到登录页。
   useEffect(() => {
@@ -1018,64 +1246,158 @@ export default function App() {
     return <AuthGate onSuccess={() => setAuthorized(true)} />
   }
 
+  const logoutUser = () => {
+    void logout()
+    clearStoredCode()
+    setAuthorized(false)
+  }
+
+  const isMediaLayer = layer?.kind === 'player' || layer?.kind === 'episode'
+  const page = pageMeta[tab]
+
   return (
-    <div className="m-app">
-      <div className="m-header">
-        <div>
-          <h1 className="m-title">语练</h1>
-          <p className="m-subtitle">随手听，随时学</p>
+    <div
+      className="m-app"
+      data-push={layer ? 'true' : 'false'}
+      data-minimized={minimized ? 'true' : 'false'}
+    >
+      <div className="m-pages">
+        <div className="m-page">
+          <div className="m-page-head">
+            <div>
+              <h1 className="m-page-title">{page.title}</h1>
+              <p className="m-page-sub">{page.subtitle}</p>
+            </div>
+            <button className="m-page-action" onClick={logoutUser}>
+              退出
+            </button>
+          </div>
+
+          <div className="m-page-body">
+            {tab === 'library' ? (
+              <LibraryView
+                onPlay={(file) => openLayer({ kind: 'player', file, title: file.name })}
+                onRead={(file) => openLayer({ kind: 'read', file, title: '阅读' })}
+              />
+            ) : tab === 'words' ? (
+              <WordsView />
+            ) : tab === 'history' ? (
+              <HistoryView onPlay={playFromHistory} />
+            ) : (
+              <FeedsView
+                onSelectFeed={(feed) =>
+                  openLayer({ kind: 'episodeList', feed, title: feed.title || '节目列表' })
+                }
+              />
+            )}
+          </div>
         </div>
-        <button
-          className="m-button"
-          onClick={() => {
-            void logout()
-            clearStoredCode()
-            setAuthorized(false)
-          }}
-        >
-          退出
-        </button>
+
+        {layer && (
+          <div
+            className="m-push"
+            data-minimized={minimized ? 'true' : 'false'}
+            onTouchStart={onTouchStart}
+            onTouchEnd={onTouchEnd}
+          >
+            <div className="m-navbar">
+              <button className="m-navbar-back" onClick={handleBack}>
+                <ChevronLeft size={20} strokeWidth={2} />
+                返回
+              </button>
+              <span className="m-navbar-title">{layer.title}</span>
+              <span className="m-navbar-action" />
+            </div>
+
+            <div className="m-push-body">
+              {layer.kind === 'player' ? (
+                <Player key={layer.file.path} file={layer.file} onMediaRef={onMediaRef} />
+              ) : layer.kind === 'read' ? (
+                <ReadView key={layer.file.path} file={layer.file} />
+              ) : layer.kind === 'episode' ? (
+                <EpisodePlayer
+                  key={`${layer.episode.id}:${layer.episode.biliCid ?? 0}`}
+                  episode={layer.episode}
+                  onMediaRef={onMediaRef}
+                />
+              ) : (
+                <EpisodeList
+                  key={layer.feed.id}
+                  feed={layer.feed}
+                  onPlay={(episode) =>
+                    openLayer({ kind: 'episode', episode, title: episode.title || '正在播放' })
+                  }
+                />
+              )}
+            </div>
+
+            {isMediaLayer && (
+              <div
+                className="m-mini"
+                role="button"
+                tabIndex={0}
+                aria-label="展开播放器"
+                onClick={() => setMinimized(false)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault()
+                    setMinimized(false)
+                  }
+                }}
+              >
+                <button
+                  className="m-mini-play"
+                  aria-label={mediaPlaying ? '暂停' : '播放'}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    togglePlay()
+                  }}
+                >
+                  {mediaPlaying ? (
+                    <Pause size={18} fill="currentColor" />
+                  ) : (
+                    <Play size={18} fill="currentColor" />
+                  )}
+                </button>
+                <div className="m-mini-info">
+                  <p className="m-mini-title">{layer.title}</p>
+                  <p className="m-mini-meta">点按展开播放器</p>
+                </div>
+                <button
+                  className="m-mini-close"
+                  aria-label="关闭播放器"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    closeLayer()
+                  }}
+                >
+                  <X size={18} />
+                </button>
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
-      <div className="m-tabs">
-        {(
-          [
-            ['library', '素材'],
-            ['words', '生词'],
-            ['history', '记录'],
-            ['feeds', '订阅'],
-          ] as [Tab, string][]
-        ).map(([value, label]) => (
+      <nav className="m-tabbar">
+        {tabItems.map(({ key, label, icon: Icon }) => (
           <button
-            key={value}
-            className="m-tab"
-            data-active={tab === value}
-            onClick={() => switchTab(value)}
+            key={key}
+            className="m-tabbar-item"
+            data-active={tab === key}
+            onClick={() => {
+              setLayer(null)
+              setMinimized(false)
+              setTab(key)
+            }}
           >
+            <span className="m-tabbar-icon">
+              <Icon size={22} strokeWidth={tab === key ? 2.2 : 1.8} />
+            </span>
             {label}
           </button>
         ))}
-      </div>
-
-      {reading ? (
-        <ReadView key={reading.path} file={reading} onClose={() => setReading(null)} />
-      ) : playing ? (
-        <Player key={playing.path} file={playing} onClose={() => setPlaying(null)} />
-      ) : playingEpisode ? (
-        <EpisodePlayer
-          key={`${playingEpisode.id}:${playingEpisode.biliCid ?? 0}`}
-          episode={playingEpisode}
-          onClose={() => setPlayingEpisode(null)}
-        />
-      ) : tab === 'library' ? (
-        <LibraryView onPlay={setPlaying} onRead={setReading} />
-      ) : tab === 'words' ? (
-        <WordsView />
-      ) : tab === 'history' ? (
-        <HistoryView onPlay={playFromHistory} />
-      ) : (
-        <FeedsView onPlay={setPlayingEpisode} />
-      )}
+      </nav>
     </div>
   )
 }

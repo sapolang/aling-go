@@ -1,5 +1,5 @@
 // 手机 PWA Service Worker：缓存应用外壳，媒体流与认证不拦截。
-const CACHE = 'aling-mobile-v3'
+const CACHE = 'aling-mobile-v4'
 const NETWORK_TIMEOUT = 2000
 const SHELL = [
   '/',
