@@ -1,6 +1,6 @@
 import { Suspense, useEffect, useRef } from 'react'
 import { NavLink, Outlet, useLocation } from 'react-router-dom'
-import { HardDrive, Keyboard, SlidersHorizontal, Sparkles } from 'lucide-react'
+import { HardDrive, Keyboard, SlidersHorizontal, Smartphone, Sparkles } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { SHORTCUT_ACTIONS, sameBinding, useShortcutStore } from '@/stores/shortcutStore'
 
@@ -33,6 +33,13 @@ const SETTINGS_NAV = [
     title: '数据与存储',
     description: '缓存会随播放自动生成；生词数据可备份、导出到 Anki，或从备份恢复。',
     icon: HardDrive,
+  },
+  {
+    path: 'lan',
+    label: '手机访问',
+    title: '手机访问',
+    description: '同一 WiFi 下用手机访问桌面内容，可安装为 PWA。',
+    icon: Smartphone,
   },
 ] as const
 

@@ -82,6 +82,17 @@ func (s *MediaService) mediaMux() *http.ServeMux {
 	return mux
 }
 
+// Handler 暴露媒体路由给内网 HTTPS 服务复用。
+// 不返回共享 mux，避免调用方改动路由影响本地播放器。
+func (s *MediaService) Handler() http.Handler {
+	return s.mediaMux()
+}
+
+// AuthorizeMediaPath 是 authorizeMediaPath 的导出包装，供内网 API 校验媒体路径。
+func (s *MediaService) AuthorizeMediaPath(filePath string) (string, int) {
+	return s.authorizeMediaPath(filePath)
+}
+
 func (s *MediaService) startMediaServer() {
 	mux := s.mediaMux()
 
@@ -302,8 +313,11 @@ const ytEmbedPage = `<!DOCTYPE html>
 <div id="player"></div>
 <script>
   var player = null;
-  var videoId = new URLSearchParams(location.search).get('v') || '';
+  var params = new URLSearchParams(location.search);
+  var videoId = params.get('v') || '';
   if (!/^[A-Za-z0-9_-]{11}$/.test(videoId)) videoId = '';
+  // 手机端没有外层的自定义控制条，要求 YouTube 显示自己的原生控件。
+  var nativeControls = params.get('controls') === '1';
 
   function postStatus() {
     if (!player || typeof player.getCurrentTime !== 'function') return;
@@ -327,9 +341,9 @@ const ytEmbedPage = `<!DOCTYPE html>
         rel: 0,
         modestbranding: 1,
         playsinline: 1,
-        controls: 0,
-        disablekb: 1,
-        fs: 0,
+        controls: nativeControls ? 1 : 0,
+        disablekb: nativeControls ? 0 : 1,
+        fs: nativeControls ? 1 : 0,
         iv_load_policy: 3,
         origin: location.origin
       },
