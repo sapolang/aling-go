@@ -777,12 +777,40 @@ button {
   background: var(--m-surface-2);
 }
 
+/* 下载与翻页/缩放之间留一点距离，避免误触。 */
+.m-pdf-bar button[data-kind='download'] {
+  margin-left: 6px;
+  color: var(--m-text-2);
+}
+
+/* 下载中保持可见：按钮此时是 disabled，但转圈图标不该一起变淡。 */
+.m-pdf-bar button[data-state='busy'] {
+  opacity: 1;
+}
+
+.m-pdf-bar button[data-state='done'] {
+  color: var(--m-accent);
+}
+
+.m-pdf-bar button[data-state='failed'] {
+  color: var(--m-danger);
+}
+
 .m-pdf-page {
   flex: 1;
+  min-width: 0;
   text-align: center;
+  white-space: nowrap;
   font-size: 13px;
   font-variant-numeric: tabular-nums;
   color: var(--m-text-2);
+}
+
+/* 窄屏上六个按钮会把页码挤没了，收紧按钮宽度而不是藏控件。 */
+@media (max-width: 380px) {
+  .m-pdf-bar button {
+    width: 40px;
+  }
 }
 
 .m-pdf-message {

@@ -10,8 +10,10 @@ import {
 } from 'react'
 import {
   BookOpen,
+  Check,
   ChevronLeft,
   ChevronRight,
+  Download,
   FileText,
   Film,
   FolderOpen,
@@ -697,6 +699,20 @@ function readFontStyle(page: PDFPageProxy, fontName: string): { serif?: boolean;
   return { serif: undefined, bold }
 }
 
+// 素材库里的显示名可能带目录或文件系统不接受的字符，落盘前清理一遍。
+function downloadFileName(file: LibraryFile): string {
+  const raw = file.name || file.path.split('/').pop() || 'document.pdf'
+  const cleaned = raw.replace(/[\\/:*?"<>|]/g, '_').trim()
+  return cleaned || 'document.pdf'
+}
+
+const DOWNLOAD_LABELS = {
+  idle: '下载 PDF',
+  busy: '正在下载',
+  done: '已开始下载',
+  failed: '下载失败，点按重试',
+} as const
+
 // PdfReadView 把素材库里的 PDF 原样画到 canvas 上，代价是字体、版式、图片都跟原件一致。
 // pdf.js 体积不小，所以按需动态引入，只有真正打开 PDF 时才下载对应的 chunk。
 function PdfReadView({ file }: { file: LibraryFile }) {
@@ -708,6 +724,9 @@ function PdfReadView({ file }: { file: LibraryFile }) {
   const [error, setError] = useState('')
   const stageRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
+  // 自己取字节再落地，而不是把 /media 地址交给浏览器：PWA 里直接跳转会被
+  // 内联阅读器或外部应用接管，阅读进度就断了；这样还能给出下载结果反馈。
+  const [downloadState, setDownloadState] = useState<'idle' | 'busy' | 'done' | 'failed'>('idle')
 
   useEffect(() => {
     let cancelled = false
@@ -825,6 +844,38 @@ function PdfReadView({ file }: { file: LibraryFile }) {
     stageRef.current?.scrollTo({ top: 0, left: 0 })
   }, [pageNumber, zoom])
 
+  // 结果只在按钮上短暂反馈，避免用户以为还能再点一次。
+  useEffect(() => {
+    if (downloadState !== 'done' && downloadState !== 'failed') return
+    const timer = window.setTimeout(() => setDownloadState('idle'), 2000)
+    return () => window.clearTimeout(timer)
+  }, [downloadState])
+
+  const handleDownload = async () => {
+    if (downloadState === 'busy') return
+    setDownloadState('busy')
+    try {
+      // 同源请求会带上登录 Cookie，和媒体播放走同一条鉴权链路。
+      const response = await fetch(mediaURL(file.path))
+      if (!response.ok) throw new Error(`HTTP ${response.status}`)
+      const blob = await response.blob()
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = downloadFileName(file)
+      link.rel = 'noopener'
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      // 立刻 revoke 会让部分浏览器中断保存，推迟释放；对象 URL 只是个引用，留一会儿无妨。
+      window.setTimeout(() => URL.revokeObjectURL(url), 60_000)
+      setDownloadState('done')
+    } catch (err) {
+      console.error('PDF 下载失败', err)
+      setDownloadState('failed')
+    }
+  }
+
   if (error) return <p className="m-error m-pdf-message">{error}</p>
 
   const pageCount = doc?.numPages ?? 0
@@ -877,6 +928,23 @@ function PdfReadView({ file }: { file: LibraryFile }) {
             onClick={() => setZoom(Math.min(3, zoom + 0.5))}
           >
             <Plus size={18} strokeWidth={2} />
+          </button>
+          <button
+            type="button"
+            data-kind="download"
+            data-state={downloadState}
+            aria-label={DOWNLOAD_LABELS[downloadState]}
+            title={DOWNLOAD_LABELS[downloadState]}
+            disabled={downloadState === 'busy'}
+            onClick={() => void handleDownload()}
+          >
+            {downloadState === 'busy' ? (
+              <RotateCw className="m-spin" size={18} strokeWidth={2} />
+            ) : downloadState === 'done' ? (
+              <Check size={18} strokeWidth={2} />
+            ) : (
+              <Download size={18} strokeWidth={2} />
+            )}
           </button>
         </div>
       )}
