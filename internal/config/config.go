@@ -36,12 +36,25 @@ type Settings struct {
 	FeedProxy    string `json:"feedProxy"`
 	AIBaseURL    string `json:"aiBaseUrl"`
 	AIModel      string `json:"aiModel"`
+
+	// 手机访问设置。证书私钥不在这里，单独放 dataDir/certs 并设 0600。
+	LANEnabled   bool   `json:"lanEnabled"`
+	LANUseHTTPS  bool   `json:"lanUseHttps"` // 默认 true：HTTPS 才能保护访问码/媒体并启用 PWA；仅显式选择不安全模式时为 false
+	LANPort      int    `json:"lanPort"`
+	LANPublicURL string `json:"lanPublicUrl"`
+	LANCertFile  string `json:"lanCertFile"`
+	LANKeyFile   string `json:"lanKeyFile"`
 }
 
 // Secrets 是需要收紧权限的敏感设置。
 type Secrets struct {
 	AIAPIKey       string `json:"aiApiKey"`
 	BilibiliCookie string `json:"bilibiliCookie"`
+
+	// 手机访问：访问码与 Cookie 签名密钥。签名密钥独立于访问码，
+	// 重新生成访问码时轮换密钥，使所有旧 Cookie 立即失效。
+	LANAccessCode string `json:"lanAccessCode"`
+	LANSigningKey string `json:"lanSigningKey"`
 }
 
 // Store 是进程内共享的设置存储，所有读写都在锁内完成。
@@ -96,6 +109,9 @@ func (s *Store) UpdateSecrets(fn func(*Secrets)) error {
 }
 
 func (s *Store) load() {
+	// 安全默认：未显式选择 HTTP 时使用 HTTPS。json.Unmarshal 只覆盖文件中出现的
+	// 字段，因此旧文件缺少 lanUseHttps 时保持 true；显式 false 仍会生效。
+	s.settings.LANUseHTTPS = true
 	if err := s.readJSON(settingsFile, &s.settings); err != nil {
 		s.logger.Warn("load settings", "error", err)
 	}

@@ -4,6 +4,13 @@ SELECT id, word, definition, phonetic, example, tags, level, next_review,
 FROM words
 ORDER BY created_at DESC;
 
+-- name: GetWord :one
+SELECT id, word, definition, phonetic, example, tags, level, next_review,
+       created_at, updated_at, repetitions, efactor, interval
+FROM words
+WHERE id = ?
+LIMIT 1;
+
 -- name: AddWord :one
 INSERT INTO words (word, definition, phonetic, example, tags, level, next_review,
                    repetitions, efactor, interval)
