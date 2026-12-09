@@ -249,6 +249,7 @@ function Player({
   onMediaRef: (el: HTMLMediaElement | null) => void
 }) {
   const mediaRef = useRef<HTMLAudioElement | HTMLVideoElement>(null)
+  const subtitleListRef = useRef<HTMLDivElement>(null)
   const [subtitles, setSubtitles] = useState<SubtitleItem[]>([])
   const [currentTime, setCurrentTime] = useState(0)
   const [error, setError] = useState('')
@@ -289,6 +290,19 @@ function Player({
   }, [subtitles, currentTime])
 
   const active = activeIndex >= 0 ? subtitles[activeIndex] : null
+
+  // 字幕跟读：当前句滚进可视区即可，不每次都滚，避免逐句跳动。
+  useEffect(() => {
+    if (activeIndex < 0) return
+    const list = subtitleListRef.current
+    const line = list?.querySelector<HTMLElement>(`[data-index='${activeIndex}']`)
+    if (!list || !line) return
+    const top = line.offsetTop - list.offsetTop
+    const bottom = top + line.offsetHeight
+    if (top < list.scrollTop || bottom > list.scrollTop + list.clientHeight) {
+      line.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+    }
+  }, [activeIndex])
 
   const onTimeUpdate = () => {
     const media = mediaRef.current
@@ -335,25 +349,33 @@ function Player({
       )}
       <div className="m-subtitle">
         {active ? (
-          <>
+          <div className="m-subtitle-focus">
+            <div className="m-subtitle-focus-head">
+              <span className="m-subtitle-focus-dot" />
+              <span>正在跟读 · {formatTime(active.start)}</span>
+              <span className="m-subtitle-focus-index">
+                {activeIndex + 1}/{subtitles.length}
+              </span>
+            </div>
             <div className="m-subtitle-original">{active.text}</div>
-          </>
+          </div>
         ) : (
           <span className="m-meta">{subtitles.length ? '等待字幕…' : '该材料暂无字幕'}</span>
         )}
       </div>
       {error && <p className="m-error">{error}</p>}
       {subtitles.length > 0 && (
-        <div className="m-subtitle-list" style={{ marginTop: 12 }}>
+        <div className="m-subtitle-list" ref={subtitleListRef}>
           {subtitles.map((item, index) => (
             <div
               key={`${item.start}-${index}`}
               className="m-subtitle-line"
+              data-index={index}
               data-active={index === activeIndex}
               onClick={() => seekTo(item.start)}
             >
-              <span style={{ color: '#6b7280', marginRight: 8 }}>{formatTime(item.start)}</span>
-              {item.text}
+              <span className="m-subtitle-time">{formatTime(item.start)}</span>
+              <span className="m-subtitle-line-text">{item.text}</span>
             </div>
           ))}
         </div>

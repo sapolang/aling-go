@@ -790,8 +790,41 @@ button {
   line-height: 1.5;
 }
 
+.m-subtitle-focus {
+  padding: 14px 16px;
+  border-left: 3px solid var(--m-primary);
+  border-radius: var(--m-r-control);
+  background: var(--m-primary-soft);
+}
+
+.m-subtitle-focus-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--m-primary);
+}
+
+.m-subtitle-focus-dot {
+  width: 6px;
+  height: 6px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: var(--m-primary);
+}
+
+.m-subtitle-focus-index {
+  margin-left: auto;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--m-text-2);
+}
+
 .m-subtitle-original {
   color: var(--m-text);
+  font-weight: 500;
 }
 
 .m-subtitle-translation {
@@ -802,12 +835,18 @@ button {
 
 .m-subtitle-list {
   max-height: 40vh;
+  margin-top: 12px;
   overflow-y: auto;
   border: 1px solid var(--m-border);
   border-radius: var(--m-r-control);
+  overscroll-behavior: contain;
+  scroll-behavior: smooth;
 }
 
 .m-subtitle-line {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
   padding: 10px 12px;
   border-bottom: 1px solid var(--m-border);
   font-size: 13px;
@@ -815,8 +854,37 @@ button {
   cursor: pointer;
 }
 
+.m-subtitle-line:last-child {
+  border-bottom: 0;
+}
+
+.m-subtitle-time {
+  flex: 0 0 auto;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--m-text-2);
+}
+
+.m-subtitle-line-text {
+  min-width: 0;
+  color: var(--m-text-2);
+}
+
 .m-subtitle-line[data-active='true'] {
+  border-left: 3px solid var(--m-primary);
   background: var(--m-primary-soft);
+}
+
+.m-subtitle-line[data-active='true'] .m-subtitle-time,
+.m-subtitle-line[data-active='true'] .m-subtitle-line-text {
+  color: var(--m-text);
+  font-weight: 600;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .m-subtitle-list {
+    scroll-behavior: auto;
+  }
 }
 
 /* ---------- 生词 ---------- */
