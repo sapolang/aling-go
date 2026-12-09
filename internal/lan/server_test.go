@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -183,6 +184,18 @@ func TestHTTPModeEndToEnd(t *testing.T) {
 	}
 	if cookieSecure {
 		t.Fatal("HTTP 模式 Cookie 不应带 Secure")
+	}
+
+	// 回环地址必须可达：本机 cloudflared 通过 localhost 转发到此服务。
+	loopback := "http://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+	resp, err = http.Get(loopback + "/")
+	if err != nil {
+		t.Fatalf("回环地址访问失败: %v", err)
+	}
+	body, _ = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || string(body) != "<html>mobile</html>" {
+		t.Fatalf("回环地址 GET / status=%d body=%q", resp.StatusCode, body)
 	}
 }
 

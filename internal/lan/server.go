@@ -144,9 +144,12 @@ func (s *Service) start() error {
 		return fmt.Errorf("获取局域网地址: %w", err)
 	}
 	addr := net.JoinHostPort(ip, strconv.Itoa(port))
-	listener, err := net.Listen("tcp", addr)
+	// 监听所有网卡（含回环地址），本机进程（如 cloudflared）才能通过 localhost 转发。
+	// addr 仍记录局域网地址，供设置页展示手机可访问的地址。
+	listenAddr := net.JoinHostPort("0.0.0.0", strconv.Itoa(port))
+	listener, err := net.Listen("tcp", listenAddr)
 	if err != nil {
-		return fmt.Errorf("监听 %s: %w", addr, err)
+		return fmt.Errorf("监听 %s: %w", listenAddr, err)
 	}
 
 	server := &http.Server{
