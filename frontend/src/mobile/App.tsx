@@ -84,6 +84,19 @@ function formatTime(seconds: number): string {
   return `${h > 0 ? `${h}:` : ''}${mm}:${String(s).padStart(2, '0')}`
 }
 
+// 字幕文本按换行拆成原文与译文：翻译过的字幕是 "原文\n译文"，
+// 前半句用正常字重，译文用弱化样式独占一行，避免整段挤在一起。
+function SubtitleText({ text, focus = false }: { text: string; focus?: boolean }) {
+  const [original, ...rest] = text.split('\n')
+  const translation = rest.join('\n').trim()
+  return (
+    <span className={focus ? 'm-subtitle-text m-subtitle-text-focus' : 'm-subtitle-text'}>
+      <span className="m-subtitle-original">{original}</span>
+      {translation && <span className="m-subtitle-translation">{translation}</span>}
+    </span>
+  )
+}
+
 // 自建播放控件，替换浏览器原生 controls。进度、状态全部从媒体元素同步，
 // 与迷你条共用同一个 ref，因此最小化后仍可控制同一段播放。
 function MediaControls({ mediaRef }: { mediaRef: RefObject<HTMLMediaElement> }) {
@@ -284,7 +297,7 @@ function Player({
   const activeIndex = useMemo(() => {
     for (let i = 0; i < subtitles.length; i++) {
       const item = subtitles[i]
-      if (currentTime >= item.start && currentTime <= item.end) return i
+      if (currentTime >= item.startTime && currentTime <= item.endTime) return i
     }
     return -1
   }, [subtitles, currentTime])
@@ -352,12 +365,12 @@ function Player({
           <div className="m-subtitle-focus">
             <div className="m-subtitle-focus-head">
               <span className="m-subtitle-focus-dot" />
-              <span>正在跟读 · {formatTime(active.start)}</span>
+              <span>正在跟读 · {formatTime(active.startTime)}</span>
               <span className="m-subtitle-focus-index">
                 {activeIndex + 1}/{subtitles.length}
               </span>
             </div>
-            <div className="m-subtitle-original">{active.text}</div>
+            <SubtitleText text={active.text} focus />
           </div>
         ) : (
           <span className="m-meta">{subtitles.length ? '等待字幕…' : '该材料暂无字幕'}</span>
@@ -368,14 +381,14 @@ function Player({
         <div className="m-subtitle-list" ref={subtitleListRef}>
           {subtitles.map((item, index) => (
             <div
-              key={`${item.start}-${index}`}
+              key={`${item.startTime}-${index}`}
               className="m-subtitle-line"
               data-index={index}
               data-active={index === activeIndex}
-              onClick={() => seekTo(item.start)}
+              onClick={() => seekTo(item.startTime)}
             >
-              <span className="m-subtitle-time">{formatTime(item.start)}</span>
-              <span className="m-subtitle-line-text">{item.text}</span>
+              <span className="m-subtitle-time">{formatTime(item.startTime)}</span>
+              <SubtitleText text={item.text} />
             </div>
           ))}
         </div>

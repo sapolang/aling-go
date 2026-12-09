@@ -822,15 +822,37 @@ button {
   color: var(--m-text-2);
 }
 
+.m-subtitle-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
 .m-subtitle-original {
   color: var(--m-text);
+  overflow-wrap: anywhere;
+}
+
+.m-subtitle-text-focus .m-subtitle-original {
+  font-size: 16px;
   font-weight: 500;
 }
 
 .m-subtitle-translation {
-  margin-top: 4px;
-  font-size: 13px;
+  margin-top: 3px;
+  font-size: 12px;
+  line-height: 1.5;
   color: var(--m-text-2);
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.m-subtitle-text-focus .m-subtitle-translation {
+  font-size: 13px;
+  -webkit-line-clamp: 3;
 }
 
 .m-subtitle-list {
@@ -876,9 +898,14 @@ button {
 }
 
 .m-subtitle-line[data-active='true'] .m-subtitle-time,
-.m-subtitle-line[data-active='true'] .m-subtitle-line-text {
+.m-subtitle-line[data-active='true'] .m-subtitle-original {
   color: var(--m-text);
   font-weight: 600;
+}
+
+.m-subtitle-line[data-active='true'] .m-subtitle-translation {
+  color: var(--m-text-2);
+  font-weight: 400;
 }
 
 @media (prefers-reduced-motion: reduce) {

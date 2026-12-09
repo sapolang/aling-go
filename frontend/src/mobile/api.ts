@@ -23,8 +23,8 @@ export interface ReadResult {
 }
 
 export interface SubtitleItem {
-  start: number
-  end: number
+  startTime: number
+  endTime: number
   text: string
 }
 
