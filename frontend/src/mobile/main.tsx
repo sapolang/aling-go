@@ -3,25 +3,11 @@ import ReactDOM from 'react-dom/client'
 import App from './App'
 import './mobile.css'
 
-// 当前走内网 HTTP 直连，PWA 暂不启用：非安全上下文下 Service Worker 不可用，
-// 且旧的 SW 会 stale-while-revalidate 缓存住旧版页面。这里主动注销并清理，
-// 保证每次打开都拿到最新前端。
+// 注册 Service Worker 以启用 PWA。仅在安全上下文（HTTPS）下生效；
+// 内网 HTTP 访问时浏览器会忽略注册，不影响正常使用。
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
-    void navigator.serviceWorker
-      .getRegistrations()
-      .then((registrations) => {
-        for (const registration of registrations) void registration.unregister()
-      })
-      .catch(() => {})
-    if ('caches' in window) {
-      void caches
-        .keys()
-        .then((keys) => {
-          for (const key of keys) void caches.delete(key)
-        })
-        .catch(() => {})
-    }
+    void navigator.serviceWorker.register('/sw.js').catch(() => {})
   })
 }
 

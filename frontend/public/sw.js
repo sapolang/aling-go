@@ -1,6 +1,12 @@
 // 手机 PWA Service Worker：只缓存应用外壳与元数据，媒体流不拦截。
-const CACHE = 'aling-mobile-v1'
-const SHELL = ['/', '/mobile.html', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/icon-512.png']
+const CACHE = 'aling-mobile-v2'
+const SHELL = [
+  '/',
+  '/mobile.html',
+  '/manifest.webmanifest',
+  '/icons/icon-192.png',
+  '/icons/icon-512.png',
+]
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -55,17 +61,17 @@ self.addEventListener('fetch', (event) => {
     return
   }
 
-  // 应用外壳与静态资源：stale-while-revalidate
+  // 应用外壳与静态资源：network-first，失败才回退缓存。
+  // 不能 stale-while-revalidate，否则更新后用户会先看到旧版 JS/CSS。
   event.respondWith(
-    caches.match(event.request).then((cached) => {
-      const network = fetch(event.request).then((resp) => {
+    fetch(event.request)
+      .then((resp) => {
         if (resp.ok) {
           const copy = resp.clone()
           caches.open(CACHE).then((cache) => cache.put(event.request, copy))
         }
         return resp
       })
-      return cached || network.catch(() => Response.error())
-    }),
+      .catch(async () => (await caches.match(event.request)) || Response.error()),
   )
 })
