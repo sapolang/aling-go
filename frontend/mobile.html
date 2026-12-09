@@ -16,6 +16,8 @@
           ?.setAttribute('content', 'default')
       }
     </script>
+    <!-- manifest 里刻意没有 orientation：Android 会把 "any" 映射成 FULL_SENSOR，
+         让 PWA 无视系统旋转锁定；缺省才会跟随系统方向设置。 -->
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="apple-touch-icon" href="/icons/icon-192.png" />
     <title>语练 · 手机</title>
