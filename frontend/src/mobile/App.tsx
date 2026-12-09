@@ -17,15 +17,19 @@ import {
   FolderOpen,
   Globe2,
   History,
+  Minus,
   Music2,
   Pause,
   Play,
+  Plus,
   RotateCcw,
   RotateCw,
   Rss,
   Search,
   X,
 } from 'lucide-react'
+import type { PDFDocumentLoadingTask, PDFDocumentProxy, PDFPageProxy, RenderTask } from 'pdfjs-dist'
+import { CJK_RE, patchCjkText, type CjkTextItem } from './pdfCjk'
 import {
   api,
   authenticate,
@@ -578,6 +582,13 @@ function LibraryView({
 }
 
 function ReadView({ file }: { file: LibraryFile }) {
+  // PDF 用 pdf.js 画原版页面：手机浏览器（尤其 Android）没有内联 PDF 阅读器，
+  // 后端抽取的纯文本又会丢版式、图片和表格。网页文章继续用抽取后的正文。
+  if (file.type === 'pdf') return <PdfReadView file={file} />
+  return <ArticleReadView file={file} />
+}
+
+function ArticleReadView({ file }: { file: LibraryFile }) {
   const [result, setResult] = useState<ReadResult | null>(null)
   const [error, setError] = useState('')
 
@@ -649,6 +660,226 @@ function ReadView({ file }: { file: LibraryFile }) {
           )}
         </>
       ) : null}
+    </div>
+  )
+}
+
+// pdf.js 处理中文还依赖两包旁路数据（都不在模块图里，按需 fetch）：
+// cmaps/ 是预定义 CMap，未内嵌中文字体的 PDF（Word、WPS 导出常见）缺了它会画成英文乱码；
+// standard_fonts/ 是 14 种标准字体，PDF 只写字体名不嵌字形时靠它还原字形。
+// 开发态由 Vite 直接提供 node_modules 下的文件，生产构建由 vite.config.ts 拷到 dist/pdfjs。
+const PDFJS_DATA_BASE = import.meta.env.DEV ? '/node_modules/pdfjs-dist' : '/pdfjs'
+
+// 判断某个 PDF 字体该用衬线还是黑体来替代，拿不到确切字体名时返回 undefined，
+// 交给 patchCjkText 按字号推断。
+// pdf.js 的 fallbackName 只看字体描述符里的 Serif 标志位，很多中文字体（比如
+// STSongti）根本没设这一位，会被报成 sans-serif，所以这里只认字体名字符串。
+function readFontStyle(page: PDFPageProxy, fontName: string): { serif?: boolean; bold: boolean } {
+  let hint = ''
+  let bold = false
+  try {
+    const font = page.commonObjs.get(fontName) as {
+      bold?: boolean
+      black?: boolean
+      systemFontInfo?: { baseFontName?: string; css?: string } | null
+    } | null
+    bold = Boolean(font?.bold || font?.black)
+    hint = [font?.systemFontInfo?.baseFontName, font?.systemFontInfo?.css]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase()
+  } catch {
+    // 字体还没进 commonObjs 就交给字号推断，不影响正确性。
+  }
+  // 先判无衬线：'sans-serif' 里也含 'serif'，顺序反了会误判。
+  if (/hei|gothic|yahei|pingfang|sans|黑/.test(hint)) return { serif: false, bold }
+  if (/song|sung|ming|serif|songti|宋|仿宋|楷|kai/.test(hint)) return { serif: true, bold }
+  return { serif: undefined, bold }
+}
+
+// PdfReadView 把素材库里的 PDF 原样画到 canvas 上，代价是字体、版式、图片都跟原件一致。
+// pdf.js 体积不小，所以按需动态引入，只有真正打开 PDF 时才下载对应的 chunk。
+function PdfReadView({ file }: { file: LibraryFile }) {
+  const [doc, setDoc] = useState<PDFDocumentProxy | null>(null)
+  const [pageNumber, setPageNumber] = useState(1)
+  const [zoom, setZoom] = useState(1)
+  const [stageWidth, setStageWidth] = useState(0)
+  const [rendering, setRendering] = useState(true)
+  const [error, setError] = useState('')
+  const stageRef = useRef<HTMLDivElement>(null)
+  const canvasRef = useRef<HTMLCanvasElement>(null)
+
+  useEffect(() => {
+    let cancelled = false
+    let loading: PDFDocumentLoadingTask | undefined
+    void (async () => {
+      try {
+        const [pdfjs, worker] = await Promise.all([
+          import('pdfjs-dist'),
+          import('pdfjs-dist/build/pdf.worker.min.mjs?url'),
+        ])
+        if (cancelled) return
+        pdfjs.GlobalWorkerOptions.workerSrc = worker.default
+        // 同源请求会带上登录 Cookie，路径白名单与媒体播放一致。
+        loading = pdfjs.getDocument({
+          url: mediaURL(file.path),
+          cMapUrl: `${PDFJS_DATA_BASE}/cmaps/`,
+          cMapPacked: true,
+          standardFontDataUrl: `${PDFJS_DATA_BASE}/standard_fonts/`,
+        })
+        const loaded = await loading.promise
+        if (cancelled) {
+          // 文档已解析但组件已卸载，交由 loadingTask 释放 worker 与页面资源。
+          void loading.destroy()
+          return
+        }
+        setDoc(loaded)
+      } catch (err) {
+        if (cancelled) return
+        setError(err instanceof Error ? err.message : 'PDF 加载失败')
+      }
+    })()
+    return () => {
+      cancelled = true
+      void loading?.destroy()
+    }
+  }, [file.path])
+
+  // 画布宽度跟随可视区域，横竖屏切换后重新排版。
+  useEffect(() => {
+    const element = stageRef.current
+    if (!element) return
+    const observer = new ResizeObserver((entries) => {
+      setStageWidth(Math.floor(entries[0]?.contentRect.width ?? 0))
+    })
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [])
+
+  useEffect(() => {
+    const canvas = canvasRef.current
+    if (!doc || !canvas || stageWidth === 0) return
+    let cancelled = false
+    let task: RenderTask | undefined
+    setRendering(true)
+    void (async () => {
+      try {
+        const page = await doc.getPage(pageNumber)
+        if (cancelled) return
+        // 舞台左右各留 8px 内边距，再乘用户缩放倍数。
+        const base = page.getViewport({ scale: 1 })
+        const scale = Math.max(0.1, ((stageWidth - 16) / base.width) * zoom)
+        const viewport = page.getViewport({ scale })
+        const dpr = Math.min(window.devicePixelRatio || 1, 2)
+        canvas.width = Math.floor(viewport.width * dpr)
+        canvas.height = Math.floor(viewport.height * dpr)
+        canvas.style.width = `${Math.floor(viewport.width)}px`
+        canvas.style.height = `${Math.floor(viewport.height)}px`
+        const context = canvas.getContext('2d')
+        if (!context) return
+        task = page.render({
+          canvas,
+          viewport,
+          transform: dpr === 1 ? undefined : [dpr, 0, 0, dpr, 0, 0],
+        })
+        await task.promise
+        if (cancelled) return
+        // 页面已经画好，中文重绘失败不该影响阅读，所以单独兜住异常。
+        try {
+          const content = await page.getTextContent()
+          if (cancelled) return
+          const cjkItems: CjkTextItem[] = []
+          for (const item of content.items) {
+            if ('str' in item && typeof item.str === 'string' && CJK_RE.test(item.str)) {
+              const style = readFontStyle(page, item.fontName)
+              cjkItems.push({
+                str: item.str,
+                transform: item.transform,
+                width: item.width ?? 0,
+                serif: style.serif,
+                bold: style.bold,
+              })
+            }
+          }
+          patchCjkText(context, cjkItems, viewport, dpr)
+        } catch (err) {
+          console.error('PDF 中文重绘失败', err)
+        }
+        if (!cancelled) setRendering(false)
+      } catch (err) {
+        if (cancelled) return
+        // 快速翻页/缩放会取消上一次渲染，属于正常流程，不该当错误展示。
+        if (err instanceof Error && err.name === 'RenderingCancelledException') return
+        setError(err instanceof Error ? err.message : 'PDF 渲染失败')
+        setRendering(false)
+      }
+    })()
+    return () => {
+      cancelled = true
+      task?.cancel()
+    }
+  }, [doc, pageNumber, zoom, stageWidth])
+
+  // 换页或缩放后回到左上角，否则会停在上一页的滚动位置。
+  useEffect(() => {
+    stageRef.current?.scrollTo({ top: 0, left: 0 })
+  }, [pageNumber, zoom])
+
+  if (error) return <p className="m-error m-pdf-message">{error}</p>
+
+  const pageCount = doc?.numPages ?? 0
+
+  return (
+    <div className="m-pdf">
+      <div className="m-pdf-stage" ref={stageRef}>
+        {doc ? (
+          <canvas
+            className="m-pdf-canvas"
+            ref={canvasRef}
+            role="img"
+            data-rendering={rendering ? 'true' : 'false'}
+            aria-label={`第 ${pageNumber} 页，共 ${pageCount} 页`}
+          />
+        ) : (
+          <p className="m-hint m-pdf-message">正在加载 PDF…</p>
+        )}
+      </div>
+
+      {doc && (
+        <div className="m-pdf-bar">
+          <button
+            aria-label="上一页"
+            disabled={pageNumber <= 1}
+            onClick={() => setPageNumber((n) => Math.max(1, n - 1))}
+          >
+            <ChevronLeft size={20} strokeWidth={2} />
+          </button>
+          <span className="m-pdf-page">
+            {pageNumber} / {pageCount}
+          </span>
+          <button
+            aria-label="下一页"
+            disabled={pageNumber >= pageCount}
+            onClick={() => setPageNumber((n) => Math.min(pageCount, n + 1))}
+          >
+            <ChevronRight size={20} strokeWidth={2} />
+          </button>
+          <button
+            aria-label="缩小"
+            disabled={zoom <= 1}
+            onClick={() => setZoom(Math.max(1, zoom - 0.5))}
+          >
+            <Minus size={18} strokeWidth={2} />
+          </button>
+          <button
+            aria-label="放大"
+            disabled={zoom >= 3}
+            onClick={() => setZoom(Math.min(3, zoom + 0.5))}
+          >
+            <Plus size={18} strokeWidth={2} />
+          </button>
+        </div>
+      )}
     </div>
   )
 }
@@ -1458,7 +1689,10 @@ export default function App() {
               <span className="m-navbar-action" />
             </div>
 
-            <div className="m-push-body">
+            <div
+              className="m-push-body"
+              data-fill={layer.kind === 'read' && layer.file.type === 'pdf' ? 'true' : undefined}
+            >
               {layer.kind === 'player' ? (
                 <Player key={layer.file.path} file={layer.file} onMediaRef={onMediaRef} />
               ) : layer.kind === 'read' ? (

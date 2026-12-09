@@ -704,6 +704,99 @@ button {
   color: var(--m-text-2);
 }
 
+/* ---------- PDF 阅读 ---------- */
+
+/* PDF 层撑满高度：画布区自己滚动，翻页条固定在底部。 */
+.m-push-body[data-fill='true'] {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0;
+}
+
+.m-pdf {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* 用块级布局而非 flex 居中：放大后画布宽于容器时，flex 居中会把左侧裁掉并且滚不到。 */
+.m-pdf-stage {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  padding: 8px;
+  background: var(--m-surface-2);
+}
+
+.m-pdf-canvas {
+  display: block;
+  margin: 0 auto;
+  border-radius: var(--m-r-media);
+  /* 纸张恒定白底：PDF 页面本身透明时，暗色主题下会看不清黑色文字。 */
+  background: #fff;
+  box-shadow: var(--m-shadow-float);
+  transition: opacity var(--m-dur-hover) var(--m-ease-standard);
+}
+
+.m-pdf-canvas[data-rendering='true'] {
+  opacity: 0.5;
+}
+
+.m-pdf-bar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 6px 10px calc(6px + env(safe-area-inset-bottom));
+  border-top: 1px solid var(--m-border);
+  background: var(--m-surface);
+}
+
+.m-pdf-bar button {
+  width: 44px;
+  height: 44px;
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: var(--m-r-control);
+  background: transparent;
+  color: var(--m-text);
+}
+
+.m-pdf-bar button:disabled {
+  opacity: 0.3;
+}
+
+.m-pdf-bar button:not(:disabled):active {
+  background: var(--m-surface-2);
+}
+
+.m-pdf-page {
+  flex: 1;
+  text-align: center;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  color: var(--m-text-2);
+}
+
+.m-pdf-message {
+  margin: 24px auto;
+  padding: 0 16px;
+  text-align: center;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .m-pdf-canvas {
+    transition: none;
+  }
+}
+
 /* ---------- 播放器 ---------- */
 
 .m-media {
