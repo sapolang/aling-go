@@ -2,7 +2,9 @@ package study
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"time"
 
@@ -94,6 +96,35 @@ func dbWordsGetReview() []Word {
 		return []Word{}
 	}
 	return toWords(rows)
+}
+
+// dbGradeWord 对一个已存在的词应用 SM-2 评分并记录复习日志。
+// 返回 false 表示词不存在（或读取失败），调用方应据此返回 404。
+func dbGradeWord(wordID, quality int) bool {
+	row, err := queries().GetWord(context.Background(), wordID)
+	if err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			logger.Error("dbGradeWord get", "id", wordID, "error", err)
+		}
+		return false
+	}
+	word := toWords([]userdb.Word{row})[0]
+	result := sm2(word.EFactor, word.Interval, word.Repetitions, quality)
+	word.NextReview = result.NextReview
+	word.EFactor = result.EFactor
+	word.Interval = result.Interval
+	word.Repetitions = result.Repetitions
+	switch {
+	case quality < 3:
+		word.Level = 1
+	case quality == 3:
+		word.Level = 2
+	default:
+		word.Level = 3
+	}
+	dbWordsUpdate(wordID, word)
+	dbReviewLogAdd(wordID, quality)
+	return true
 }
 
 func dbWordsGetReviewCount() int {

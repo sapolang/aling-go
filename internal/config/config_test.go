@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -157,5 +158,78 @@ func TestUpdateMethodsPersistAcrossReload(t *testing.T) {
 	}
 	if got := reloaded.Secrets().BilibiliCookie; got != "SESSDATA=abc" {
 		t.Fatalf("Cookie 未持久化: %q", got)
+	}
+}
+
+func TestLANUseHTTPSDefaultsToTrue(t *testing.T) {
+	// 首次启动没有 settings.json：默认使用 HTTPS，避免访问码与媒体明文传输。
+	dir := t.TempDir()
+	if got := New(dir, testLogger()).Settings().LANUseHTTPS; !got {
+		t.Fatal("首次启动应默认启用 HTTPS")
+	}
+
+	// 旧文件缺少字段时同样按 HTTPS 处理。
+	writeFile(t, dir, settingsFile, `{"lanEnabled":true,"lanPort":8787}`)
+	if got := New(dir, testLogger()).Settings().LANUseHTTPS; !got {
+		t.Fatal("settings.json 缺少 lanUseHttps 字段时应默认启用 HTTPS")
+	}
+
+	// 显式选择 HTTP（不安全模式）时必须保留，不能每次启动被改回 HTTPS。
+	writeFile(t, dir, settingsFile, `{"lanUseHttps":false}`)
+	if got := New(dir, testLogger()).Settings().LANUseHTTPS; got {
+		t.Fatal("显式 lanUseHttps=false 应保留")
+	}
+
+	writeFile(t, dir, settingsFile, `{"lanUseHttps":true}`)
+	if got := New(dir, testLogger()).Settings().LANUseHTTPS; !got {
+		t.Fatal("显式 lanUseHttps=true 应保留")
+	}
+}
+
+func TestLANSettingsPersistAcrossReload(t *testing.T) {
+	dir := t.TempDir()
+	s := New(dir, testLogger())
+
+	// 端口等业务默认值由 lan.Service 决定，配置层保持零值。
+	if got := s.Settings().LANPort; got != 0 {
+		t.Fatalf("初始 LANPort = %d, want 0", got)
+	}
+
+	if err := s.UpdateSettings(func(st *Settings) {
+		st.LANEnabled = true
+		st.LANPort = 8787
+		st.LANPublicURL = "https://aling.example.com:8787"
+		st.LANCertFile = "/data/certs/fullchain.pem"
+		st.LANKeyFile = "/data/certs/privkey.pem"
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdateSecrets(func(sc *Secrets) {
+		sc.LANAccessCode = "ABC23456"
+		sc.LANSigningKey = "c2lnbmluZ2tleQ"
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	reloaded := New(dir, testLogger())
+	st := reloaded.Settings()
+	if !st.LANEnabled || st.LANPort != 8787 || st.LANPublicURL != "https://aling.example.com:8787" {
+		t.Fatalf("LAN 设置未持久化: %+v", st)
+	}
+	if st.LANCertFile != "/data/certs/fullchain.pem" || st.LANKeyFile != "/data/certs/privkey.pem" {
+		t.Fatalf("证书路径未持久化: %+v", st)
+	}
+	se := reloaded.Secrets()
+	if se.LANAccessCode != "ABC23456" || se.LANSigningKey != "c2lnbmluZ2tleQ" {
+		t.Fatalf("LAN 敏感设置未持久化: %+v", se)
+	}
+
+	// 访问码与签名密钥写在 secrets.json（0600），不能落入 settings.json。
+	data, err := os.ReadFile(filepath.Join(dir, settingsFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "ABC23456") || strings.Contains(string(data), "c2lnbmluZ2tleQ") {
+		t.Fatal("LAN 敏感字段不应出现在 settings.json")
 	}
 }

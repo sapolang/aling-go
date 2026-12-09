@@ -681,6 +681,47 @@ func TestGetBilibiliStreamParts(t *testing.T) {
 	}
 }
 
+// GetBilibiliInfo 只取视频信息与分 P，不应触发 playurl 取流。
+func TestGetBilibiliInfo(t *testing.T) {
+	viewJSON := `{"code":0,"message":"OK","data":{"title":"合集视频","duration":2108,"cid":111,"pic":"https://i0.hdslb.com/bfs/archive/cover.jpg","pages":[{"cid":111,"page":1,"part":"导览","duration":295},{"cid":222,"page":2,"part":"正片","duration":1813}]}}`
+
+	playurlCalls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(r.URL.Path, "playurl") {
+			playurlCalls++
+			_, _ = io.WriteString(w, `{"code":0}`)
+			return
+		}
+		_, _ = io.WriteString(w, viewJSON)
+	}))
+	defer srv.Close()
+
+	s := &MediaService{mediaPort: 18080}
+	s.SetBilibiliAuth(func() string { return "test-cookie" }, func() *http.Client {
+		return &http.Client{Transport: biliRoundTripperFunc(func(req *http.Request) (*http.Response, error) {
+			req.URL.Scheme = "http"
+			req.URL.Host = strings.TrimPrefix(srv.URL, "http://")
+			return http.DefaultTransport.RoundTrip(req)
+		})}
+	})
+
+	info := s.GetBilibiliInfo("BV1BWsm6bEy1")
+	if !info.OK || info.CID != 111 || info.Title != "合集视频" {
+		t.Fatalf("GetBilibiliInfo = %+v", info)
+	}
+	if len(info.Parts) != 2 || info.Parts[1].CID != 222 || info.Parts[1].Title != "正片" {
+		t.Fatalf("分 P 列表不正确: %+v", info.Parts)
+	}
+	if playurlCalls != 0 {
+		t.Fatalf("GetBilibiliInfo 不应请求 playurl, calls = %d", playurlCalls)
+	}
+
+	if bad := s.GetBilibiliInfo("not-a-bvid"); bad.OK || bad.Error == "" {
+		t.Fatalf("非法 bvid 应报错: %+v", bad)
+	}
+}
+
 func TestSplitBiliVideoID(t *testing.T) {
 	cases := []struct {
 		in   string

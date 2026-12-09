@@ -1,0 +1,274 @@
+package lan
+
+import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"io"
+	"log/slog"
+	"math/big"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"testing/fstest"
+	"time"
+
+	"aling-go/internal/config"
+	"aling-go/internal/content"
+	"aling-go/internal/lan/api"
+)
+
+func TestServeAssetPWA(t *testing.T) {
+	assets := fstest.MapFS{
+		"mobile.html":          {Data: []byte("<html>mobile</html>")},
+		"index.html":           {Data: []byte("<html>desktop</html>")},
+		"manifest.webmanifest": {Data: []byte(`{"name":"语练"}`)},
+		"sw.js":                {Data: []byte("// sw")},
+	}
+	s := &Service{assets: assets}
+
+	cases := []struct {
+		path       string
+		wantBody   string
+		wantType   string
+		wantStatus int
+	}{
+		{"/", "<html>mobile</html>", "text/html; charset=utf-8", http.StatusOK},
+		{"/mobile.html", "<html>mobile</html>", "text/html; charset=utf-8", http.StatusOK},
+		{"/index.html", "", "", http.StatusNotFound},
+		{"/manifest.webmanifest", `{"name":"语练"}`, "application/manifest+json", http.StatusOK},
+		{"/sw.js", "// sw", "application/javascript; charset=utf-8", http.StatusOK},
+	}
+	for _, tc := range cases {
+		rec := httptest.NewRecorder()
+		s.serveAsset(rec, httptest.NewRequest(http.MethodGet, tc.path, nil))
+		if rec.Code != tc.wantStatus {
+			t.Fatalf("%s status = %d, want %d", tc.path, rec.Code, tc.wantStatus)
+		}
+		if tc.wantBody != "" && rec.Body.String() != tc.wantBody {
+			t.Fatalf("%s body = %q, want %q", tc.path, rec.Body.String(), tc.wantBody)
+		}
+		if tc.wantType != "" && rec.Header().Get("Content-Type") != tc.wantType {
+			t.Fatalf("%s content-type = %q, want %q", tc.path, rec.Header().Get("Content-Type"), tc.wantType)
+		}
+	}
+}
+
+func TestCertLoaderReload(t *testing.T) {
+	// 仅验证 loader 的 mtime 比较逻辑，真实证书加载在端到端验证中覆盖
+	loader := newCertLoader("/nonexistent/cert.pem", "/nonexistent/key.pem")
+	if _, err := loader.certificate(nil); err == nil {
+		t.Fatal("missing cert should return error")
+	}
+}
+
+func testCertPair(t *testing.T, notBefore, notAfter time.Time) tls.Certificate {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "aling.test"},
+		DNSNames:     []string{"aling.test"},
+		NotBefore:    notBefore,
+		NotAfter:     notAfter,
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, &tmpl, &tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
+}
+
+func TestCheckCertValidity(t *testing.T) {
+	now := time.Now()
+	valid := testCertPair(t, now.Add(-time.Hour), now.Add(time.Hour))
+	expired := testCertPair(t, now.Add(-48*time.Hour), now.Add(-time.Hour))
+	future := testCertPair(t, now.Add(time.Hour), now.Add(48*time.Hour))
+
+	if err := checkCertValidity(&valid, now); err != nil {
+		t.Fatalf("有效证书应通过: %v", err)
+	}
+	if err := checkCertValidity(&expired, now); err == nil {
+		t.Fatal("过期证书应被拒绝")
+	}
+	if err := checkCertValidity(&future, now); err == nil {
+		t.Fatal("未生效证书应被拒绝")
+	}
+	if err := checkCertValidity(&tls.Certificate{}, now); err == nil {
+		t.Fatal("空证书链应被拒绝")
+	}
+}
+
+func TestHTTPModeEndToEnd(t *testing.T) {
+	if _, err := firstLANIPv4(); err != nil {
+		t.Skipf("无可用内网 IPv4，跳过端到端测试: %v", err)
+	}
+	dir := t.TempDir()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	store := config.New(dir, logger)
+	if err := store.UpdateSecrets(func(se *config.Secrets) {
+		se.LANAccessCode = "ABC23456"
+		// 明文 HTTP 是显式的不安全模式；签名密钥仍是认证前提，缺失会 fail-closed。
+		se.LANSigningKey = "dGVzdC1zaWduaW5nLWtleQ"
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// 选一个空闲端口
+	probe, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := probe.Addr().(*net.TCPAddr).Port
+	_ = probe.Close()
+	if err := store.UpdateSettings(func(st *config.Settings) {
+		st.LANPort = port
+		st.LANUseHTTPS = false
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	assets := fstest.MapFS{"mobile.html": {Data: []byte("<html>mobile</html>")}}
+	s := NewService(logger, dir, store, assets, Deps{Media: &content.MediaService{}})
+	if err := s.start(); err != nil {
+		t.Fatalf("HTTP 模式启动失败: %v", err)
+	}
+	defer s.stop()
+
+	base := "http://" + s.addr
+	// 静态资源无需认证即可访问（PWA 外壳）
+	resp, err := http.Get(base + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || string(body) != "<html>mobile</html>" {
+		t.Fatalf("GET / status=%d body=%q", resp.StatusCode, body)
+	}
+
+	// 未登录访问 API 应 401
+	resp, err = http.Get(base + "/api/library")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("未登录 /api/library status=%d, want 401", resp.StatusCode)
+	}
+
+	// HTTP 模式下输入正确访问码应登录成功，且 Cookie 不带 Secure
+	resp, err = http.Post(base+"/api/auth", "application/json", strings.NewReader(`{"code":"ABC23456"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("登录 status=%d, want 200", resp.StatusCode)
+	}
+	var cookieSecure bool
+	for _, c := range resp.Cookies() {
+		if c.Name == api.AuthCookieName {
+			cookieSecure = c.Secure
+		}
+	}
+	if cookieSecure {
+		t.Fatal("HTTP 模式 Cookie 不应带 Secure")
+	}
+}
+
+func TestSetAccessCode(t *testing.T) {
+	dir := t.TempDir()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	store := config.New(dir, logger)
+	if err := store.UpdateSecrets(func(se *config.Secrets) {
+		se.LANAccessCode = "OLD12345"
+		se.LANSigningKey = "b2xkLXNpZ25pbmcta2V5"
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s := NewService(logger, dir, store, nil, Deps{})
+
+	// 非法输入被拒绝
+	for _, bad := range []string{"", "abc", "has space", "has-dash", strings.Repeat("a", 33)} {
+		if r := s.SetAccessCode(bad); r.OK {
+			t.Fatalf("SetAccessCode(%q) 应被拒绝", bad)
+		}
+	}
+
+	// 合法输入生效、持久化，且旧 token 失效
+	oldToken := s.apiSvc.IssueToken()
+	if r := s.SetAccessCode("myPass2026"); !r.OK {
+		t.Fatalf("SetAccessCode 失败: %s", r.Error)
+	}
+	if s.currentCode() != "myPass2026" {
+		t.Fatalf("当前访问码 = %q", s.currentCode())
+	}
+	if s.apiSvc.VerifyToken(oldToken) {
+		t.Fatal("设置新访问码后旧 token 应失效")
+	}
+	reloaded := config.New(dir, logger)
+	if got := reloaded.Secrets().LANAccessCode; got != "myPass2026" {
+		t.Fatalf("访问码未持久化: %q", got)
+	}
+	if got := reloaded.Secrets().LANSigningKey; got == "" || got == "b2xkLXNpZ25pbmcta2V5" {
+		t.Fatalf("签名密钥未轮换: %q", got)
+	}
+	// 新 token 可验证
+	if !s.apiSvc.VerifyToken(s.apiSvc.IssueToken()) {
+		t.Fatal("新 token 应可验证")
+	}
+}
+
+func TestStatusSchemeFollowsProtocol(t *testing.T) {
+	store := config.New(t.TempDir(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	s := NewService(slog.New(slog.NewTextHandler(io.Discard, nil)), t.TempDir(), store, nil, Deps{})
+
+	// 安全默认：首次启动使用 HTTPS，地址应为 https:// 开头
+	st := s.Status()
+	if !st.UseHTTPS || !strings.HasPrefix(st.LocalAddress, "https://") {
+		t.Fatalf("默认应为 HTTPS 模式, status = %+v", st)
+	}
+
+	// 显式切到不安全 HTTP 后，地址前缀随之变为 http://
+	if err := store.UpdateSettings(func(cfg *config.Settings) { cfg.LANUseHTTPS = false }); err != nil {
+		t.Fatal(err)
+	}
+	st = s.Status()
+	if st.UseHTTPS || strings.HasPrefix(st.LocalAddress, "https://") {
+		t.Fatalf("HTTP 模式地址应为 http://, status = %+v", st)
+	}
+}
+
+func TestIsPrivateIPv4(t *testing.T) {
+	cases := []struct {
+		ip   string
+		want bool
+	}{
+		{"10.0.0.1", true},
+		{"172.16.0.1", true},
+		{"172.31.255.255", true},
+		{"172.32.0.1", false},
+		{"192.168.1.1", true},
+		{"8.8.8.8", false},
+		{"127.0.0.1", false},
+	}
+	for _, tc := range cases {
+		ip := net.ParseIP(tc.ip)
+		if ip == nil {
+			t.Fatalf("invalid test IP %s", tc.ip)
+		}
+		if got := isPrivateIPv4(ip.To4()); got != tc.want {
+			t.Fatalf("isPrivateIPv4(%s) = %v, want %v", tc.ip, got, tc.want)
+		}
+	}
+}

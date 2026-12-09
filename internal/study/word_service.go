@@ -60,6 +60,13 @@ func (s *WordService) LogReview(wordID int, quality int) {
 	dbReviewLogAdd(wordID, quality)
 }
 
+// GradeWord 应用 SM-2 评分、更新排期并记录复习日志。
+// 桌面端在前端计算后写回；手机端没有前端 SRS 逻辑，统一走这里。
+// 返回 false 表示词不存在。
+func (s *WordService) GradeWord(wordID int, quality int) bool {
+	return dbGradeWord(wordID, quality)
+}
+
 func (s *WordService) GetLearningStats() LearningStats {
 	return dbLearningStats()
 }

@@ -16,6 +16,7 @@ const SettingsGeneral = lazy(() => import('@/pages/settings/General'))
 const SettingsShortcuts = lazy(() => import('@/pages/settings/Shortcuts'))
 const SettingsCapability = lazy(() => import('@/pages/settings/Capability'))
 const SettingsData = lazy(() => import('@/pages/settings/Data'))
+const SettingsLAN = lazy(() => import('@/pages/settings/LAN'))
 const Dict = lazy(() => import('@/pages/DictPage'))
 const Review = lazy(() => import('@/pages/ReviewPage'))
 const ArticleList = lazy(() => import('@/pages/ArticleList'))
@@ -104,6 +105,7 @@ function AppContent() {
             <Route path="shortcuts" element={<SettingsShortcuts />} />
             <Route path="capability" element={<SettingsCapability />} />
             <Route path="data" element={<SettingsData />} />
+            <Route path="lan" element={<SettingsLAN />} />
           </Route>
         </Routes>
       </Suspense>

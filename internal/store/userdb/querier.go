@@ -52,6 +52,7 @@ type Querier interface {
 	GetPDFDocument(ctx context.Context, id int64) (PdfDocument, error)
 	GetPDFDocumentByPath(ctx context.Context, path string) (PdfDocument, error)
 	GetTypingProgress(ctx context.Context, arg GetTypingProgressParams) (TypingProgress, error)
+	GetWord(ctx context.Context, id int) (Word, error)
 	GradeDistribution(ctx context.Context) ([]GradeDistributionRow, error)
 	ImportTag(ctx context.Context, arg ImportTagParams) error
 	ImportWord(ctx context.Context, arg ImportWordParams) error

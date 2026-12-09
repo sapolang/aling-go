@@ -58,6 +58,17 @@ type BiliStreamResult struct {
 	Error        string           `json:"error"`
 }
 
+// BiliVideoInfo 是手机端解析 B站节目用的轻量信息：只取默认分 P 与分 P 列表，
+// 不请求 playurl。手机端用 cid 构造与桌面端一致的续播 key（bili:<bvid>:<cid>）。
+type BiliVideoInfo struct {
+	OK    bool             `json:"ok"`
+	CID   int64            `json:"cid"`
+	Parts []BiliStreamPart `json:"parts"`
+	Title string           `json:"title"`
+	Cover string           `json:"cover"`
+	Error string           `json:"error,omitempty"`
+}
+
 type biliViewResponse struct {
 	Code    int    `json:"code"`
 	Message string `json:"message"`
@@ -95,6 +106,53 @@ func (s *MediaService) SetBilibiliAuth(cookie func() string, client func() *http
 	s.remoteClientFn = client
 }
 
+// GetBilibiliInfo 返回视频的默认分 P 与全部分 P 列表，不请求播放地址。
+// 手机端用它把 iframe 播放与播放历史对齐到具体分 P。
+func (s *MediaService) GetBilibiliInfo(bvid string) BiliVideoInfo {
+	bvid = strings.TrimSpace(bvid)
+	if !bvidRe.MatchString(bvid) {
+		return BiliVideoInfo{Error: "视频 ID 不合法"}
+	}
+	if s.biliCookieFn == nil || s.remoteClientFn == nil {
+		return BiliVideoInfo{Error: "B 站取流未初始化"}
+	}
+
+	view, err := fetchBiliView(s.remoteClientFn(), s.biliCookieFn(), bvid)
+	if err != nil {
+		return BiliVideoInfo{Error: err.Error()}
+	}
+	if view.Code != 0 {
+		return BiliVideoInfo{Error: biliAPIError("视频信息", view.Code, view.Message)}
+	}
+	if view.Data.CID == 0 {
+		return BiliVideoInfo{Error: "该视频没有可播放的分 P"}
+	}
+	return BiliVideoInfo{
+		OK:    true,
+		CID:   view.Data.CID,
+		Parts: biliPartsFromView(view),
+		Title: view.Data.Title,
+		Cover: view.Data.Pic,
+	}
+}
+
+// biliPartsFromView 把 view 接口的分 P 列表转成对前端稳定的结构。
+func biliPartsFromView(view biliViewResponse) []BiliStreamPart {
+	parts := make([]BiliStreamPart, 0, len(view.Data.Pages))
+	for _, p := range view.Data.Pages {
+		if p.CID == 0 {
+			continue
+		}
+		parts = append(parts, BiliStreamPart{
+			CID:      p.CID,
+			Page:     p.Page,
+			Title:    p.Part,
+			Duration: p.Duration,
+		})
+	}
+	return parts
+}
+
 // GetBilibiliStream 用登录 Cookie 换取可直连的播放地址，返回给前端的是本地代理地址。
 // cid 指定要播放的分 P；传 0 时沿用 view 接口返回的默认分 P（通常是 P1），兼容旧调用方。
 // 返回值同时带上全部分 P 列表供前端切换；Duration 为当前 P 的时长（列表里的总时长是各 P 累加）。
@@ -121,18 +179,7 @@ func (s *MediaService) GetBilibiliStream(bvid string, cid int64) BiliStreamResul
 		return BiliStreamResult{Error: "该视频没有可播放的分 P"}
 	}
 
-	parts := make([]BiliStreamPart, 0, len(view.Data.Pages))
-	for _, p := range view.Data.Pages {
-		if p.CID == 0 {
-			continue
-		}
-		parts = append(parts, BiliStreamPart{
-			CID:      p.CID,
-			Page:     p.Page,
-			Title:    p.Part,
-			Duration: p.Duration,
-		})
-	}
+	parts := biliPartsFromView(view)
 
 	// 校验调用方传入的 cid 确实属于该视频，避免使用任意 cid 取流
 	selected := view.Data.CID

@@ -84,6 +84,7 @@ import type {
   SynthesizeResult,
   Voice,
 } from '../../bindings/aling-go/internal/tts/models'
+import type { LANStatus, Result as LANResult } from '../../bindings/aling-go/internal/lan/models'
 
 export type {
   Word,
@@ -429,6 +430,17 @@ export interface ElectronAPI {
   downloadUpdate: () => Promise<UpdateResult>
   applyUpdate: () => Promise<UpdateResult>
   updateOnProgress: (cb: (pct: number) => void) => () => void
+
+  // 手机访问（PWA）
+  lanStatus: () => Promise<LANStatus>
+  lanSetEnabled: (enabled: boolean) => Promise<LANResult>
+  lanSetUseHTTPS: (use: boolean) => Promise<LANResult>
+  lanSetPort: (port: number) => Promise<LANResult>
+  lanSetPublicURL: (url: string) => Promise<LANResult>
+  lanSetCertPaths: (certFile: string, keyFile: string) => Promise<LANResult>
+  lanRegenerateCode: () => Promise<LANResult>
+  lanSetAccessCode: (code: string) => Promise<LANResult>
+  lanGetAccessCode: () => Promise<string>
 }
 
 declare global {

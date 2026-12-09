@@ -14,6 +14,8 @@ import (
 	"aling-go/internal/config"
 	"aling-go/internal/content"
 	"aling-go/internal/core"
+	"aling-go/internal/dict"
+	"aling-go/internal/lan"
 	"aling-go/internal/study"
 	"aling-go/internal/system"
 	"aling-go/internal/tts"
@@ -51,7 +53,7 @@ func Run(cfg Config) {
 
 	app := application.New(newAppOptions(cfg.Assets))
 	store := config.New(dataDir, app.Logger)
-	registerServices(app, dataDir, store, cfg.AppVersion)
+	registerServices(app, dataDir, store, cfg.AppVersion, cfg.Assets)
 
 	win := newMainWindow(app)
 	setupTray(app, win, cfg.TrayIcon)
@@ -105,7 +107,7 @@ func newAppOptions(assets embed.FS) application.Options {
 	}
 }
 
-func registerServices(app *application.App, dataDir string, store *config.Store, version string) {
+func registerServices(app *application.App, dataDir string, store *config.Store, version string, assets embed.FS) {
 	librarySvc := content.NewLibraryService(app, dataDir)
 	pdfSvc := content.NewPDFService(app, dataDir)
 	librarySvc.SetPDFService(pdfSvc) // 移除 PDF 条目时联动清理句子索引。
@@ -126,15 +128,40 @@ func registerServices(app *application.App, dataDir string, store *config.Store,
 	aiSvc := system.NewAIService(app, store)
 	// 整份字幕翻译复用 AI 服务与字幕缓存
 	subtitleTranslateSvc := content.NewSubtitleTranslateService(librarySvc, platformSvc, aiSvc)
+	wordSvc := study.NewWordService(app)
+	favoriteSvc := study.NewFavoriteService(app)
+	ttsSvc := tts.NewService(app, dataDir)
+	// 手机 PWA 复用现有 service，独立监听 HTTPS 端口
+	distFS, err := fs.Sub(assets, "frontend/dist")
+	if err != nil {
+		fatal("sub frontend dist: %v", err)
+	}
+	lanSvc := lan.NewService(app.Logger, dataDir, store, distFS, lan.Deps{
+		Media:      mediaSvc,
+		Library:    librarySvc,
+		History:    historySvc,
+		Words:      wordSvc,
+		Favorites:  favoriteSvc,
+		TTS:        ttsSvc,
+		Feed:       feedSvc,
+		PDF:        pdfSvc,
+		WebArticle: webArticleSvc,
+		LookupPhonetic: func(word string) string {
+			if entry := dict.Lookup(word); entry != nil {
+				return entry.Phonetic
+			}
+			return ""
+		},
+	})
 	services := []application.Service{
-		application.NewService(study.NewWordService(app)),
+		application.NewService(wordSvc),
 		application.NewService(study.NewDictService(app)),
-		application.NewService(study.NewFavoriteService(app)),
+		application.NewService(favoriteSvc),
 		application.NewService(content.NewArticleService(app)),
 		application.NewService(webArticleSvc),
 		application.NewService(librarySvc),
 		application.NewService(pdfSvc),
-		application.NewService(tts.NewService(app, dataDir)),
+		application.NewService(ttsSvc),
 		application.NewService(historySvc),
 		application.NewService(feedSvc),
 		application.NewService(platformSvc),
@@ -146,6 +173,7 @@ func registerServices(app *application.App, dataDir string, store *config.Store,
 		application.NewService(system.NewUpdateService(app, version)),
 		application.NewService(aiSvc),
 		application.NewService(subtitleTranslateSvc),
+		application.NewService(lanSvc),
 	}
 	for _, svc := range services {
 		app.RegisterService(svc)
