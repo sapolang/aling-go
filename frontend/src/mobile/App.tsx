@@ -672,6 +672,10 @@ function ArticleReadView({ file }: { file: LibraryFile }) {
 // 开发态由 Vite 直接提供 node_modules 下的文件，生产构建由 vite.config.ts 拷到 dist/pdfjs。
 const PDFJS_DATA_BASE = import.meta.env.DEV ? '/node_modules/pdfjs-dist' : '/pdfjs'
 
+// 单页画布的像素上限，用来在「按物理像素渲染」和「别把手机内存撑爆」之间取平衡。
+// 12MP 的 RGBA 位图约 48MB，超过这个量级中低端机会 alloc 失败或整页重排卡顿。
+const MAX_CANVAS_PIXELS = 12_000_000
+
 // 判断某个 PDF 字体该用衬线还是黑体来替代，拿不到确切字体名时返回 undefined，
 // 交给 patchCjkText 按字号推断。
 // pdf.js 的 fallbackName 只看字体描述符里的 Serif 标志位，很多中文字体（比如
@@ -789,7 +793,11 @@ function PdfReadView({ file }: { file: LibraryFile }) {
         const base = page.getViewport({ scale: 1 })
         const scale = Math.max(0.1, ((stageWidth - 16) / base.width) * zoom)
         const viewport = page.getViewport({ scale })
-        const dpr = Math.min(window.devicePixelRatio || 1, 2)
+        // 画布按物理像素渲染。原来固定卡在 2 倍，3 倍屏上等于整页被放大 1.5 倍显示，
+        // 笔画边缘多一圈灰阶、小字发虚；现在跟随设备像素比，只用像素总量兜内存
+        // （12MP ≈ 48MB RGBA），放大到 3 倍时自动退到能容纳的倍数。
+        const budgetDpr = Math.sqrt(MAX_CANVAS_PIXELS / (viewport.width * viewport.height))
+        const dpr = Math.max(1, Math.min(window.devicePixelRatio || 1, budgetDpr))
         canvas.width = Math.floor(viewport.width * dpr)
         canvas.height = Math.floor(viewport.height * dpr)
         canvas.style.width = `${Math.floor(viewport.width)}px`
