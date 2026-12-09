@@ -30,7 +30,13 @@ import {
   Search,
   X,
 } from 'lucide-react'
-import type { PDFDocumentLoadingTask, PDFDocumentProxy, PDFPageProxy, RenderTask } from 'pdfjs-dist'
+import type {
+  PDFDocumentLoadingTask,
+  PDFDocumentProxy,
+  PDFPageProxy,
+  RenderTask,
+  TextLayer,
+} from 'pdfjs-dist'
 import { CJK_RE, patchCjkText, type CjkTextItem } from './pdfCjk'
 import {
   api,
@@ -728,6 +734,9 @@ function PdfReadView({ file }: { file: LibraryFile }) {
   const [error, setError] = useState('')
   const stageRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
+  const textLayerRef = useRef<HTMLDivElement>(null)
+  // pdfjs 是动态 import 的，渲染页和文本层都要用，加载完存一份引用。
+  const pdfjsRef = useRef<typeof import('pdfjs-dist') | null>(null)
   // 自己取字节再落地，而不是把 /media 地址交给浏览器：PWA 里直接跳转会被
   // 内联阅读器或外部应用接管，阅读进度就断了；这样还能给出下载结果反馈。
   const [downloadState, setDownloadState] = useState<'idle' | 'busy' | 'done' | 'failed'>('idle')
@@ -743,6 +752,7 @@ function PdfReadView({ file }: { file: LibraryFile }) {
         ])
         if (cancelled) return
         pdfjs.GlobalWorkerOptions.workerSrc = worker.default
+        pdfjsRef.current = pdfjs
         // 同源请求会带上登录 Cookie，路径白名单与媒体播放一致。
         loading = pdfjs.getDocument({
           url: mediaURL(file.path),
@@ -784,6 +794,7 @@ function PdfReadView({ file }: { file: LibraryFile }) {
     if (!doc || !canvas || stageWidth === 0) return
     let cancelled = false
     let task: RenderTask | undefined
+    let textTask: TextLayer | undefined
     setRendering(true)
     void (async () => {
       try {
@@ -811,26 +822,52 @@ function PdfReadView({ file }: { file: LibraryFile }) {
         })
         await task.promise
         if (cancelled) return
+        // 文本层和中文重绘共用同一份文本内容，只取一次。
+        const content = await page.getTextContent().catch((err: unknown) => {
+          console.error('PDF 文本内容获取失败', err)
+          return null
+        })
+        if (cancelled) return
         // 页面已经画好，中文重绘失败不该影响阅读，所以单独兜住异常。
         try {
-          const content = await page.getTextContent()
-          if (cancelled) return
-          const cjkItems: CjkTextItem[] = []
-          for (const item of content.items) {
-            if ('str' in item && typeof item.str === 'string' && CJK_RE.test(item.str)) {
-              const style = readFontStyle(page, item.fontName)
-              cjkItems.push({
-                str: item.str,
-                transform: item.transform,
-                width: item.width ?? 0,
-                serif: style.serif,
-                bold: style.bold,
-              })
+          if (content) {
+            const cjkItems: CjkTextItem[] = []
+            for (const item of content.items) {
+              if ('str' in item && typeof item.str === 'string' && CJK_RE.test(item.str)) {
+                const style = readFontStyle(page, item.fontName)
+                cjkItems.push({
+                  str: item.str,
+                  transform: item.transform,
+                  width: item.width ?? 0,
+                  serif: style.serif,
+                  bold: style.bold,
+                })
+              }
             }
+            patchCjkText(context, cjkItems, viewport, dpr)
           }
-          patchCjkText(context, cjkItems, viewport, dpr)
         } catch (err) {
           console.error('PDF 中文重绘失败', err)
+        }
+        // 文本层：canvas 只有像素，长按选不中文字；叠一层透明文本让系统能选中、复制。
+        // 和画布共用同一个 viewport，位置才对得上（页宽按 --total-scale-factor 换算）。
+        const layer = textLayerRef.current
+        const pdfjsApi = pdfjsRef.current
+        if (content && layer && pdfjsApi) {
+          try {
+            layer.textContent = ''
+            layer.style.setProperty('--total-scale-factor', String(viewport.scale))
+            layer.style.width = `${Math.floor(viewport.width)}px`
+            layer.style.height = `${Math.floor(viewport.height)}px`
+            textTask = new pdfjsApi.TextLayer({
+              textContentSource: content,
+              container: layer,
+              viewport,
+            })
+            await textTask.render()
+          } catch (err) {
+            console.error('PDF 文本层渲染失败', err)
+          }
         }
         if (!cancelled) setRendering(false)
       } catch (err) {
@@ -844,6 +881,7 @@ function PdfReadView({ file }: { file: LibraryFile }) {
     return () => {
       cancelled = true
       task?.cancel()
+      textTask?.cancel()
     }
   }, [doc, pageNumber, zoom, stageWidth])
 
@@ -892,13 +930,17 @@ function PdfReadView({ file }: { file: LibraryFile }) {
     <div className="m-pdf">
       <div className="m-pdf-stage" ref={stageRef}>
         {doc ? (
-          <canvas
-            className="m-pdf-canvas"
-            ref={canvasRef}
-            role="img"
-            data-rendering={rendering ? 'true' : 'false'}
-            aria-label={`第 ${pageNumber} 页，共 ${pageCount} 页`}
-          />
+          <div className="m-pdf-page">
+            <canvas
+              className="m-pdf-canvas"
+              ref={canvasRef}
+              role="img"
+              data-rendering={rendering ? 'true' : 'false'}
+              aria-label={`第 ${pageNumber} 页，共 ${pageCount} 页`}
+            />
+            {/* 透明文字层：canvas 里没有文本节点，长按选不中，这层让系统能识别成可选文字。 */}
+            <div className="m-pdf-text" ref={textLayerRef} />
+          </div>
         ) : (
           <p className="m-hint m-pdf-message">正在加载 PDF…</p>
         )}
@@ -1660,6 +1702,8 @@ export default function App() {
     const start = touchStart.current
     touchStart.current = null
     if (!start) return
+    // 划词时手指会横向拖动，有选中内容就不当作返回手势。
+    if (window.getSelection()?.toString()) return
     const touch = e.changedTouches[0]
     if (touch.clientX - start.x > 80 && Math.abs(touch.clientY - start.y) < 60) handleBack()
   }

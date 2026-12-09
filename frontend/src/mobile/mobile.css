@@ -732,18 +732,75 @@ button {
   background: var(--m-surface-2);
 }
 
+/* 画布与文本层共用这一层：文本层绝对定位在画布上，两者尺寸必须一致。 */
+.m-pdf-page {
+  position: relative;
+  width: fit-content;
+  margin: 0 auto;
+  border-radius: var(--m-r-media);
+  box-shadow: var(--m-shadow-float);
+}
+
 .m-pdf-canvas {
   display: block;
-  margin: 0 auto;
   border-radius: var(--m-r-media);
   /* 纸张恒定白底：PDF 页面本身透明时，暗色主题下会看不清黑色文字。 */
   background: #fff;
-  box-shadow: var(--m-shadow-float);
   transition: opacity var(--m-dur-hover) var(--m-ease-standard);
 }
 
 .m-pdf-canvas[data-rendering='true'] {
   opacity: 0.5;
+}
+
+/* ---------- PDF 文本层 ---------- */
+/* 结构与 pdf.js 的 .textLayer 一致：字是透明的，只为了长按能选中、能复制。
+   字号由 --total-scale-factor（= viewport.scale）× 每段自带的 --font-height 算出来，
+   所以这里必须由 JS 把 --total-scale-factor 设成与画布相同的缩放值。 */
+.m-pdf-text {
+  position: absolute;
+  inset: 0;
+  overflow: clip;
+  line-height: 1;
+  letter-spacing: normal;
+  word-spacing: normal;
+  -webkit-text-size-adjust: none;
+  text-size-adjust: none;
+  transform-origin: 0 0;
+  caret-color: CanvasText;
+  --min-font-size: 1;
+  --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size));
+  --min-font-size-inv: calc(1 / var(--min-font-size));
+}
+
+.m-pdf-text :is(span, br) {
+  color: transparent;
+  position: absolute;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0% 0%;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.m-pdf-text > :not(.markedContent),
+.m-pdf-text .markedContent span:not(.markedContent) {
+  z-index: 1;
+  --font-height: 0;
+  font-size: calc(var(--text-scale-factor) * var(--font-height));
+  --scale-x: 1;
+  --rotate: 0deg;
+  transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv));
+}
+
+.m-pdf-text .markedContent {
+  display: contents;
+}
+
+/* 高亮用主题蓝，透明字下不会盖住原文笔画。 */
+.m-pdf-text ::selection {
+  background: rgba(59, 111, 212, 0.3);
+  color: transparent;
 }
 
 .m-pdf-bar {
