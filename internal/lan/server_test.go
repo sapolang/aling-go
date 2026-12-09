@@ -60,6 +60,56 @@ func TestServeAssetPWA(t *testing.T) {
 	}
 }
 
+// 开发模式下静态资源应转发给 Vite，且根路径拿到的是手机版入口而非桌面 index.html。
+func TestDevProxyRoutesMobileEntry(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, r.URL.Path+"@"+r.Host)
+	}))
+	defer backend.Close()
+	devHost := strings.TrimPrefix(backend.URL, "http://")
+
+	t.Setenv(devServerEnv, backend.URL)
+	proxy, err := newDevProxy()
+	if err != nil {
+		t.Fatalf("newDevProxy: %v", err)
+	}
+	if proxy == nil {
+		t.Fatal("设置了开发服务器地址时应返回代理")
+	}
+
+	for _, path := range []string{"/", "/mobile.html", "/src/mobile/main.tsx", "/manifest.webmanifest"} {
+		want := path + "@" + devHost
+		if path == "/" {
+			want = "/mobile.html@" + devHost
+		}
+		rec := httptest.NewRecorder()
+		proxy.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusOK || rec.Body.String() != want {
+			t.Fatalf("%s => %d %q, want %q", path, rec.Code, rec.Body.String(), want)
+		}
+	}
+
+	rec := httptest.NewRecorder()
+	proxy.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/index.html", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("/index.html status = %d, want 404", rec.Code)
+	}
+}
+
+// 未处于开发模式时不应接管静态资源，仍读内嵌 dist。
+func TestStaticHandlerFallsBackToEmbedded(t *testing.T) {
+	t.Setenv(devServerEnv, "")
+	s := &Service{
+		assets: fstest.MapFS{"mobile.html": {Data: []byte("<html>mobile</html>")}},
+		logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+	rec := httptest.NewRecorder()
+	s.staticHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if rec.Code != http.StatusOK || rec.Body.String() != "<html>mobile</html>" {
+		t.Fatalf("status=%d body=%q", rec.Code, rec.Body.String())
+	}
+}
+
 func TestCertLoaderReload(t *testing.T) {
 	// 仅验证 loader 的 mtime 比较逻辑，真实证书加载在端到端验证中覆盖
 	loader := newCertLoader("/nonexistent/cert.pem", "/nonexistent/key.pem")

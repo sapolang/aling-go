@@ -224,7 +224,7 @@ func (s *Service) stop() {
 	}
 }
 
-// handler 组装 api 子包路由、媒体流与 go:embed 前端产物，网页阅读页可跳转原网页。
+// handler 组装 api 子包路由、媒体流与前端静态资源，网页阅读页可跳转原网页。
 func (s *Service) handler() http.Handler {
 	mux := http.NewServeMux()
 	s.apiSvc.Register(mux)
@@ -237,8 +237,21 @@ func (s *Service) handler() http.Handler {
 		mux.Handle(prefix, s.apiSvc.AuthMiddleware(media))
 	}
 
-	mux.HandleFunc("/", s.serveAsset)
+	mux.Handle("/", s.staticHandler())
 	return mux
+}
+
+// staticHandler 决定 PWA 静态资源来源：开发模式交给 Vite，其余情况读内嵌 dist。
+func (s *Service) staticHandler() http.Handler {
+	proxy, err := newDevProxy()
+	if err != nil {
+		s.logger.Error("lan dev proxy disabled", "error", err)
+	}
+	if proxy != nil {
+		s.logger.Info("lan service serving frontend from dev server, changes apply without rebuild")
+		return proxy
+	}
+	return http.HandlerFunc(s.serveAsset)
 }
 
 // serveAsset 从 embed 的 dist 提供 PWA 页面，不暴露桌面 SPA 的 index.html。
