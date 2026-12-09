@@ -950,7 +950,32 @@ button {
 
 /* ---------- 生词 ---------- */
 
+/* 生词页：工具栏固定在顶部，只有单词列表滚动 */
+.m-page-body[data-split='true'] {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding-bottom: 0;
+}
+
+.m-words {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.m-words-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  padding-bottom: calc(24px + env(safe-area-inset-bottom));
+}
+
 .m-words-toolbar {
+  flex: 0 0 auto;
   display: flex;
   flex-direction: column;
   gap: 10px;

@@ -706,8 +706,20 @@ function WordsView() {
     }
   }
 
-  if (loading) return <LoadingCards />
-  if (error) return <p className="m-error">{error}</p>
+  // 生词页使用“工具栏固定 + 列表滚动”的布局，加载态和错误态也放进可滚动区域，
+  // 避免内容超出固定高度后被裁掉。
+  if (loading)
+    return (
+      <div className="m-words-list">
+        <LoadingCards />
+      </div>
+    )
+  if (error)
+    return (
+      <div className="m-words-list">
+        <p className="m-error">{error}</p>
+      </div>
+    )
 
   const source = mode === 'all' ? allWords : reviewWords
   const keyword = query.trim().toLowerCase()
@@ -721,7 +733,7 @@ function WordsView() {
   const visible = filtered.slice(0, MAX_WORDS)
 
   return (
-    <div>
+    <div className="m-words">
       <div className="m-words-toolbar">
         <label className="m-search">
           <Search size={18} />
@@ -742,76 +754,80 @@ function WordsView() {
         </div>
       </div>
 
-      {filtered.length === 0 ? (
-        <p className="m-hint">
-          {keyword
-            ? '没有匹配的生词'
-            : mode === 'review'
-              ? '暂无待复习生词。'
-              : '暂无生词，可在桌面端添加。'}
-        </p>
-      ) : (
-        <>
-          {visible.map((word) => (
-            <div className="m-card m-word-card" key={word.id}>
-              <div className="m-word-top">
-                <div className="m-word-main">
-                  <span className="m-word">{word.word}</span>
-                  <button
-                    className="m-speak"
-                    data-active={getSpeakingKey() === `word-${word.id}`}
-                    title="朗读"
-                    aria-label={`朗读 ${word.word}`}
-                    onClick={() =>
-                      void speak(word.word, `word-${word.id}`, () => forceSpeakUpdate((n) => n + 1))
-                    }
-                  >
-                    <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor">
-                      <path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z" />
-                    </svg>
-                  </button>
-                </div>
-                <span className="m-level" data-level={word.level}>
-                  {LEVEL_LABELS[word.level] ?? '待学习'}
-                </span>
-              </div>
-              {word.phonetic && <div className="m-phonetic">{word.phonetic}</div>}
-              {word.definition && <div className="m-definition">{word.definition}</div>}
-              {word.example && <div className="m-example">{word.example}</div>}
-              <div className="m-word-foot">
-                <span className="m-tags">
-                  {word.tags
-                    ?.split(',')
-                    .map((tag) => tag.trim())
-                    .filter(Boolean)
-                    .map((tag) => `#${tag}`)
-                    .join('  ') ?? ''}
-                </span>
-                {word.repetitions ? (
-                  <span className="m-meta">复习 {word.repetitions} 次</span>
-                ) : null}
-              </div>
-              {mode === 'review' && (
-                <div className="m-grade">
-                  {GRADE_OPTIONS.map((option) => (
+      <div className="m-words-list">
+        {filtered.length === 0 ? (
+          <p className="m-hint">
+            {keyword
+              ? '没有匹配的生词'
+              : mode === 'review'
+                ? '暂无待复习生词。'
+                : '暂无生词，可在桌面端添加。'}
+          </p>
+        ) : (
+          <>
+            {visible.map((word) => (
+              <div className="m-card m-word-card" key={word.id}>
+                <div className="m-word-top">
+                  <div className="m-word-main">
+                    <span className="m-word">{word.word}</span>
                     <button
-                      key={option.grade}
-                      data-grade={option.grade}
-                      disabled={submitted === word.id}
-                      onClick={() => void grade(word.id, option.grade)}
+                      className="m-speak"
+                      data-active={getSpeakingKey() === `word-${word.id}`}
+                      title="朗读"
+                      aria-label={`朗读 ${word.word}`}
+                      onClick={() =>
+                        void speak(word.word, `word-${word.id}`, () =>
+                          forceSpeakUpdate((n) => n + 1),
+                        )
+                      }
                     >
-                      {option.label}
+                      <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor">
+                        <path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z" />
+                      </svg>
                     </button>
-                  ))}
+                  </div>
+                  <span className="m-level" data-level={word.level}>
+                    {LEVEL_LABELS[word.level] ?? '待学习'}
+                  </span>
                 </div>
-              )}
-            </div>
-          ))}
-          {filtered.length > visible.length && (
-            <p className="m-hint">仅显示前 {MAX_WORDS} 个，用搜索缩小范围。</p>
-          )}
-        </>
-      )}
+                {word.phonetic && <div className="m-phonetic">{word.phonetic}</div>}
+                {word.definition && <div className="m-definition">{word.definition}</div>}
+                {word.example && <div className="m-example">{word.example}</div>}
+                <div className="m-word-foot">
+                  <span className="m-tags">
+                    {word.tags
+                      ?.split(',')
+                      .map((tag) => tag.trim())
+                      .filter(Boolean)
+                      .map((tag) => `#${tag}`)
+                      .join('  ') ?? ''}
+                  </span>
+                  {word.repetitions ? (
+                    <span className="m-meta">复习 {word.repetitions} 次</span>
+                  ) : null}
+                </div>
+                {mode === 'review' && (
+                  <div className="m-grade">
+                    {GRADE_OPTIONS.map((option) => (
+                      <button
+                        key={option.grade}
+                        data-grade={option.grade}
+                        disabled={submitted === word.id}
+                        onClick={() => void grade(word.id, option.grade)}
+                      >
+                        {option.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ))}
+            {filtered.length > visible.length && (
+              <p className="m-hint">仅显示前 {MAX_WORDS} 个，用搜索缩小范围。</p>
+            )}
+          </>
+        )}
+      </div>
     </div>
   )
 }
@@ -1405,7 +1421,8 @@ export default function App() {
             </button>
           </div>
 
-          <div className="m-page-body">
+          {/* 生词页需要固定工具栏、只让列表滚动，其余页面沿用整页滚动 */}
+          <div className="m-page-body" data-split={tab === 'words' ? 'true' : undefined}>
             {tab === 'library' ? (
               <LibraryView
                 onPlay={(file) => openLayer({ kind: 'player', file, title: file.name })}
