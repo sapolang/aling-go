@@ -29,6 +29,7 @@ export default function SettingsLAN() {
   const [urlInput, setUrlInput] = useState('')
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
+  const [confirmInsecure, setConfirmInsecure] = useState(false)
 
   const refresh = useCallback(async () => {
     try {
@@ -86,14 +87,14 @@ export default function SettingsLAN() {
   }
 
   const accessURL = status?.publicUrl || status?.localAddress || ''
-  // HTTP 模式无需证书；HTTPS 模式需要先放好证书。
+  // HTTPS 无需证书即可使用的说法不成立；HTTP 是显式的不安全模式，仍需访问码。
   const canEnable = Boolean(status?.accessCodeSet && (!status?.useHttps || status?.certExists))
 
   return (
     <>
       <SettingsGroup
         title="手机访问"
-        description="同一 WiFi 下用手机浏览器访问桌面内容，无需公网或证书。"
+        description="同一 WiFi 下用手机浏览器访问桌面内容。默认使用 HTTPS，可安装 PWA；明文 HTTP 仅作为不安全模式临时使用。"
       >
         <SettingsRow
           title="服务状态"
@@ -121,23 +122,37 @@ export default function SettingsLAN() {
           title="访问协议"
           description={
             status?.useHttps
-              ? 'HTTPS：需有效证书，可用于 PWA 安装。切换前请先关闭服务。'
-              : 'HTTP：内网直连，手机同 WiFi 即可访问，无需证书。切换前请先关闭服务。'
+              ? 'HTTPS：保护访问码与媒体传输，可安装 PWA。切换前请先关闭服务。'
+              : '不安全模式（HTTP）：访问码与媒体明文传输，浏览器不会注册 Service Worker，无法安装 PWA。仅建议在可信网络临时使用。'
           }
         >
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={busy || !status || status.enabled}
-            onClick={() =>
-              run(
-                () => window.api.lanSetUseHTTPS(!status!.useHttps),
-                status?.useHttps ? '已切换为 HTTP' : '已切换为 HTTPS',
-              )
-            }
-          >
-            切换为 {status?.useHttps ? 'HTTP' : 'HTTPS'}
-          </Button>
+          <div className="flex flex-col items-end gap-2">
+            <Button
+              size="sm"
+              variant={status?.useHttps === false ? 'destructive' : 'outline'}
+              disabled={busy || !status || status.enabled}
+              onClick={() => {
+                if (!status) return
+                // 从 HTTPS 切到明文 HTTP 需要二次确认，避免误触后长期明文暴露。
+                if (status.useHttps && !confirmInsecure) {
+                  setConfirmInsecure(true)
+                  return
+                }
+                setConfirmInsecure(false)
+                void run(
+                  () => window.api.lanSetUseHTTPS(!status.useHttps),
+                  status.useHttps ? '已切换为不安全 HTTP 模式' : '已切换为 HTTPS',
+                )
+              }}
+            >
+              {status?.useHttps ? '切换为 HTTP（不安全）' : '切换为 HTTPS'}
+            </Button>
+            {confirmInsecure && (
+              <span className="text-xs text-destructive">
+                确认后访问码与媒体将明文传输，且无法安装 PWA。
+              </span>
+            )}
+          </div>
         </SettingsRow>
 
         <SettingsRow title="端口" description="默认 8787；修改前请先关闭服务。">
@@ -167,7 +182,7 @@ export default function SettingsLAN() {
             <div className="flex items-center gap-2">
               <Input
                 className="h-9"
-                placeholder="http://192.168.1.10:8787"
+                placeholder={status?.localAddress || 'http://192.168.1.10:8787'}
                 value={urlInput}
                 onChange={(e) => setUrlInput(e.target.value)}
               />
@@ -232,7 +247,7 @@ export default function SettingsLAN() {
               ? `证书文件存在，最近更新 ${status.certExpiry ?? '未知'}。续期后自动生效，无需重启。`
               : status?.useHttps
                 ? 'HTTPS 模式需要证书：请在数据目录的 certs/ 下放置 fullchain.pem 与 privkey.pem。'
-                : '仅 HTTPS 模式需要；HTTP 内网访问无需证书。'
+                : '当前为不安全 HTTP 模式，无需证书；切回 HTTPS 并在 certs/ 放置证书后才能安装 PWA。'
           }
         >
           <span className="text-xs text-muted-foreground">

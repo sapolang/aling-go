@@ -161,6 +161,31 @@ func TestUpdateMethodsPersistAcrossReload(t *testing.T) {
 	}
 }
 
+func TestLANUseHTTPSDefaultsToTrue(t *testing.T) {
+	// 首次启动没有 settings.json：默认使用 HTTPS，避免访问码与媒体明文传输。
+	dir := t.TempDir()
+	if got := New(dir, testLogger()).Settings().LANUseHTTPS; !got {
+		t.Fatal("首次启动应默认启用 HTTPS")
+	}
+
+	// 旧文件缺少字段时同样按 HTTPS 处理。
+	writeFile(t, dir, settingsFile, `{"lanEnabled":true,"lanPort":8787}`)
+	if got := New(dir, testLogger()).Settings().LANUseHTTPS; !got {
+		t.Fatal("settings.json 缺少 lanUseHttps 字段时应默认启用 HTTPS")
+	}
+
+	// 显式选择 HTTP（不安全模式）时必须保留，不能每次启动被改回 HTTPS。
+	writeFile(t, dir, settingsFile, `{"lanUseHttps":false}`)
+	if got := New(dir, testLogger()).Settings().LANUseHTTPS; got {
+		t.Fatal("显式 lanUseHttps=false 应保留")
+	}
+
+	writeFile(t, dir, settingsFile, `{"lanUseHttps":true}`)
+	if got := New(dir, testLogger()).Settings().LANUseHTTPS; !got {
+		t.Fatal("显式 lanUseHttps=true 应保留")
+	}
+}
+
 func TestLANSettingsPersistAcrossReload(t *testing.T) {
 	dir := t.TempDir()
 	s := New(dir, testLogger())

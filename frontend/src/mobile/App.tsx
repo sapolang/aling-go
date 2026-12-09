@@ -9,6 +9,7 @@ import {
   logout,
   mediaURL,
   podcastStreamURL,
+  setUnauthorizedHandler,
   thumbnailURL,
   youtubeEmbedURL,
   type Feed,
@@ -628,6 +629,11 @@ function historyInputOf(episode: FeedEpisode): PlaybackInput {
 // YouTube/B站走各自官方 iframe，视频由平台 CDN 直接送到手机，不经过桌面代理或 tunnel。
 function EpisodePlayer({ episode, onClose }: { episode: FeedEpisode; onClose: () => void }) {
   const mediaRef = useRef<HTMLAudioElement | HTMLVideoElement>(null)
+  const biliBVID = episode.link?.match(/bilibili\.com\/video\/(BV[a-zA-Z0-9]+)/)?.[1] ?? ''
+  // B站节目先解析 cid 再写历史，保证 key 与桌面端 bili:<bvid>:<cid> 一致，
+  // 否则多 P 视频会静默播 P1，且两端续播进度无法互通。
+  const [biliCid, setBiliCid] = useState(episode.biliCid ?? 0)
+  const [cidReady, setCidReady] = useState(!biliBVID || (episode.biliCid ?? 0) > 0)
   const [source, setSource] = useState<{
     kind: 'audio' | 'video' | 'iframe'
     url: string
@@ -635,12 +641,18 @@ function EpisodePlayer({ episode, onClose }: { episode: FeedEpisode; onClose: ()
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
 
-  // 平台 iframe 无法读取进度，只在开始播放时记录一条历史。
-  usePlaybackProgress(
-    mediaRef,
-    historyInputOf(episode),
-    source?.kind === 'audio' || source?.kind === 'video',
+  const effectiveEpisode = useMemo(
+    () => (biliCid > 0 ? { ...episode, biliCid } : episode),
+    [episode, biliCid],
   )
+  const historyInput = useMemo(() => {
+    const input = historyInputOf(effectiveEpisode)
+    // cid 解析完成前不写历史，避免先落一条 bili:<bvid> 的错误 key。
+    return cidReady ? input : { ...input, mediaKey: '' }
+  }, [effectiveEpisode, cidReady])
+
+  // 平台 iframe 无法读取进度，只在开始播放时记录一条历史。
+  usePlaybackProgress(mediaRef, historyInput, source?.kind === 'audio' || source?.kind === 'video')
 
   useEffect(() => {
     let cancelled = false
@@ -662,9 +674,21 @@ function EpisodePlayer({ episode, onClose }: { episode: FeedEpisode; onClose: ()
       if (yt) {
         return { kind: 'iframe' as const, url: youtubeEmbedURL(yt[1]) }
       }
-      const bv = episode.link?.match(/bilibili\.com\/video\/(BV[a-zA-Z0-9]+)/)
-      if (bv) {
-        return { kind: 'iframe' as const, url: bilibiliEmbedURL(bv[1], episode.biliCid) }
+      if (biliBVID) {
+        let cid = episode.biliCid ?? 0
+        if (cid <= 0) {
+          try {
+            const info = await api.biliInfo(biliBVID)
+            if (info.ok && info.cid > 0) cid = info.cid
+          } catch {
+            // 分 P 信息拿不到时仍可播放默认 P1；历史 key 会退化为 bili:<bvid>。
+          }
+        }
+        if (!cancelled) {
+          setBiliCid(cid)
+          setCidReady(true)
+        }
+        return { kind: 'iframe' as const, url: bilibiliEmbedURL(biliBVID, cid) }
       }
       throw new Error('该节目没有可播放的媒体地址')
     }
@@ -681,7 +705,7 @@ function EpisodePlayer({ episode, onClose }: { episode: FeedEpisode; onClose: ()
     return () => {
       cancelled = true
     }
-  }, [episode])
+  }, [episode, biliBVID])
 
   const playError = () => setError('媒体加载失败，请确认桌面服务正在运行且节目源有效')
 
@@ -975,19 +999,19 @@ export default function App() {
     setTab(value)
   }
 
-  // 首次进入时用已存访问码验证 Cookie 是否仍有效
+  // 401 统一处理：访问码轮换或 Cookie 过期后，任意请求都会让活跃会话回到登录页。
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      clearStoredCode()
+      setAuthorized(false)
+    })
+    return () => setUnauthorizedHandler(null)
+  }, [])
+
+  // 首次进入时用已存访问码验证 Cookie 是否仍有效；401 由上面的全局处理器统一退出。
   useEffect(() => {
     if (!authorized) return
-    let cancelled = false
-    api.library().catch((err) => {
-      if (!cancelled && (err as Error & { unauthorized?: boolean }).unauthorized) {
-        clearStoredCode()
-        setAuthorized(false)
-      }
-    })
-    return () => {
-      cancelled = true
-    }
+    void api.library().catch(() => {})
   }, [authorized])
 
   if (!authorized) {
@@ -1039,7 +1063,7 @@ export default function App() {
         <Player key={playing.path} file={playing} onClose={() => setPlaying(null)} />
       ) : playingEpisode ? (
         <EpisodePlayer
-          key={playingEpisode.id}
+          key={`${playingEpisode.id}:${playingEpisode.biliCid ?? 0}`}
           episode={playingEpisode}
           onClose={() => setPlayingEpisode(null)}
         />

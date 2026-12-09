@@ -79,6 +79,15 @@ export interface FeedEpisode {
   biliCid?: number
 }
 
+export interface BiliVideoInfo {
+  ok: boolean
+  cid: number
+  parts: { cid: number; page: number; title: string; duration: number }[]
+  title?: string
+  cover?: string
+  error?: string
+}
+
 export interface HistoryEntry {
   mediaKey: string
   kind: string
@@ -110,6 +119,14 @@ export interface PlaybackInput {
 const AUTH_KEY = 'aling.mobile.authCode'
 const CODE_PARAM = 'code'
 
+// 401 统一处理：任何请求发现 Cookie 失效（例如桌面端重新生成访问码）时，
+// 由 App 注册的回调清理本地状态并回到访问码输入页，避免各视图各自判断。
+let unauthorizedHandler: (() => void) | null = null
+
+export function setUnauthorizedHandler(handler: (() => void) | null): void {
+  unauthorizedHandler = handler
+}
+
 export function getStoredCode(): string {
   try {
     return localStorage.getItem(AUTH_KEY) ?? ''
@@ -140,9 +157,8 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
     ...options,
   })
   if (resp.status === 401) {
-    const err = new Error('需要访问码') as Error & { unauthorized: boolean }
-    err.unauthorized = true
-    throw err
+    unauthorizedHandler?.()
+    throw new Error('需要访问码')
   }
   if (!resp.ok) {
     // 后端 http.Error 返回纯文本，取流失败等返回 JSON {error}，都尽量带出可读信息
@@ -207,7 +223,7 @@ export function youtubeEmbedURL(videoId: string): string {
 }
 
 // B站也用官方 iframe 播放器：视频由 B站 CDN 直接送到手机，不经过桌面代理或 tunnel。
-// cid 来自历史记录的分 P 信息；没有时 player.html 会按 page=1 播放。
+// cid 由 /api/bili-info 解析（或来自历史记录的分 P），没有时 player.html 会按 page=1 播放。
 export function bilibiliEmbedURL(bvid: string, cid = 0): string {
   const params = new URLSearchParams({
     bvid,
@@ -241,6 +257,8 @@ export const api = {
     request<{ episodes: FeedEpisode[]; hasMore: boolean }>(
       `/api/feed/episodes?feedId=${feedId}&limit=${limit}&offset=${offset}`,
     ),
+  biliInfo: (bvid: string) =>
+    request<BiliVideoInfo>(`/api/bili-info?bvid=${encodeURIComponent(bvid)}`),
   submitReview: (id: number, quality: number) =>
     request<{ ok: boolean }>(`/api/review/${id}`, {
       method: 'POST',

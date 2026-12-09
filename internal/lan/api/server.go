@@ -77,11 +77,17 @@ func New(deps Deps, useHTTPS func() bool) *Server {
 
 // SetCredentials 更新访问码与签名密钥，轮换后旧 Cookie 全部失效，并清空失败计数。
 // code 由上层校验，encodedKey 为 base64.RawStdEncoding 编码的签名密钥。
+// 密钥缺失或损坏时 fail-closed：清空访问码，使登录与 token 校验全部失败，
+// 避免用空密钥签出的 token 绕过认证与限流。用户在桌面设置页重新生成访问码即可恢复。
 func (s *Server) SetCredentials(code, encodedKey string) {
+	key, ok := decodeSigningKey(encodedKey)
+	if !ok {
+		code = ""
+	}
 	s.authMu.Lock()
 	defer s.authMu.Unlock()
 	s.code = code
-	s.signingKey = decodeSigningKey(encodedKey)
+	s.signingKey = key
 	s.fails = make(map[string]*failState)
 }
 
@@ -115,15 +121,17 @@ func RandomKey() (string, error) {
 	return base64.RawStdEncoding.EncodeToString(buf), nil
 }
 
-func decodeSigningKey(encoded string) []byte {
+// decodeSigningKey 解码签名密钥；空值或非法 base64 返回 ok=false，
+// 调用方必须据此 fail-closed，不能退回空密钥。
+func decodeSigningKey(encoded string) ([]byte, bool) {
 	if encoded == "" {
-		return nil
+		return nil, false
 	}
 	key, err := base64.RawStdEncoding.DecodeString(encoded)
-	if err != nil {
-		return nil
+	if err != nil || len(key) == 0 {
+		return nil, false
 	}
-	return key
+	return key, true
 }
 
 // token 格式：<签发时间 Unix>.<HMAC-SHA256(密钥, 时间 + "." + 码 hash)>
@@ -165,6 +173,10 @@ func (s *Server) verifyToken(token string) bool {
 	key := append([]byte(nil), s.signingKey...)
 	code := s.code
 	s.authMu.RUnlock()
+	// 未配置访问码或密钥时任何 token 都不合法：空密钥的 HMAC 仍可被离线计算。
+	if code == "" || len(key) == 0 {
+		return false
+	}
 	mac := hmac.New(sha256.New, key)
 	_, _ = mac.Write([]byte(parts[0]))
 	_, _ = mac.Write([]byte("."))

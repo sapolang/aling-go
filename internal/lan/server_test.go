@@ -116,7 +116,11 @@ func TestHTTPModeEndToEnd(t *testing.T) {
 	dir := t.TempDir()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	store := config.New(dir, logger)
-	if err := store.UpdateSecrets(func(se *config.Secrets) { se.LANAccessCode = "ABC23456" }); err != nil {
+	if err := store.UpdateSecrets(func(se *config.Secrets) {
+		se.LANAccessCode = "ABC23456"
+		// 明文 HTTP 是显式的不安全模式；签名密钥仍是认证前提，缺失会 fail-closed。
+		se.LANSigningKey = "dGVzdC1zaWduaW5nLWtleQ"
+	}); err != nil {
 		t.Fatal(err)
 	}
 	// 选一个空闲端口
@@ -229,19 +233,19 @@ func TestStatusSchemeFollowsProtocol(t *testing.T) {
 	store := config.New(t.TempDir(), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	s := NewService(slog.New(slog.NewTextHandler(io.Discard, nil)), t.TempDir(), store, nil, Deps{})
 
-	// 默认 HTTP：地址应为 http:// 开头
+	// 安全默认：首次启动使用 HTTPS，地址应为 https:// 开头
 	st := s.Status()
-	if st.UseHTTPS || strings.HasPrefix(st.LocalAddress, "https://") {
-		t.Fatalf("默认应为 HTTP 模式, status = %+v", st)
+	if !st.UseHTTPS || !strings.HasPrefix(st.LocalAddress, "https://") {
+		t.Fatalf("默认应为 HTTPS 模式, status = %+v", st)
 	}
 
-	// 切到 HTTPS 配置后，地址前缀随之变为 https://
-	if err := store.UpdateSettings(func(cfg *config.Settings) { cfg.LANUseHTTPS = true }); err != nil {
+	// 显式切到不安全 HTTP 后，地址前缀随之变为 http://
+	if err := store.UpdateSettings(func(cfg *config.Settings) { cfg.LANUseHTTPS = false }); err != nil {
 		t.Fatal(err)
 	}
 	st = s.Status()
-	if !st.UseHTTPS || !strings.HasPrefix(st.LocalAddress, "https://") {
-		t.Fatalf("HTTPS 模式地址应为 https://, status = %+v", st)
+	if st.UseHTTPS || strings.HasPrefix(st.LocalAddress, "https://") {
+		t.Fatalf("HTTP 模式地址应为 http://, status = %+v", st)
 	}
 }
 

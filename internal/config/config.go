@@ -39,7 +39,7 @@ type Settings struct {
 
 	// 手机访问设置。证书私钥不在这里，单独放 dataDir/certs 并设 0600。
 	LANEnabled   bool   `json:"lanEnabled"`
-	LANUseHTTPS  bool   `json:"lanUseHttps"` // 默认 false：HTTP 内网直连；true 时需证书
+	LANUseHTTPS  bool   `json:"lanUseHttps"` // 默认 true：HTTPS 才能保护访问码/媒体并启用 PWA；仅显式选择不安全模式时为 false
 	LANPort      int    `json:"lanPort"`
 	LANPublicURL string `json:"lanPublicUrl"`
 	LANCertFile  string `json:"lanCertFile"`
@@ -109,6 +109,9 @@ func (s *Store) UpdateSecrets(fn func(*Secrets)) error {
 }
 
 func (s *Store) load() {
+	// 安全默认：未显式选择 HTTP 时使用 HTTPS。json.Unmarshal 只覆盖文件中出现的
+	// 字段，因此旧文件缺少 lanUseHttps 时保持 true；显式 false 仍会生效。
+	s.settings.LANUseHTTPS = true
 	if err := s.readJSON(settingsFile, &s.settings); err != nil {
 		s.logger.Warn("load settings", "error", err)
 	}

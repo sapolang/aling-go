@@ -56,6 +56,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 		"/api/feeds":         s.handleFeeds,
 		"/api/feed/episodes": s.handleFeedEpisodes,
 		"/api/bili-stream":   s.handleFeedBiliStream,
+		"/api/bili-info":     s.handleFeedBiliInfo,
 		"/api/feed-image":    s.handleFeedImage,
 		"/api/read":          s.handleRead,
 	}
@@ -191,6 +192,31 @@ func (s *Server) handleFeedBiliStream(w http.ResponseWriter, r *http.Request) {
 	}
 	result.URL = "/bili-stream?id=" + url.QueryEscape(parsed.Query().Get("id"))
 	s.writeJSON(w, http.StatusOK, result)
+}
+
+// handleFeedBiliInfo 返回 B站视频的分 P 信息（默认 cid + 列表），不取流。
+// 手机端用它与桌面端保持一致的续播 key，并让 iframe 播放正确的分 P。
+func (s *Server) handleFeedBiliInfo(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if s.deps.Media == nil {
+		http.Error(w, "media unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	bvid := strings.TrimSpace(r.URL.Query().Get("bvid"))
+	if !lanBVIDRe.MatchString(bvid) {
+		http.Error(w, "invalid bvid", http.StatusBadRequest)
+		return
+	}
+
+	info := s.deps.Media.GetBilibiliInfo(bvid)
+	if !info.OK {
+		s.writeJSON(w, http.StatusBadGateway, info)
+		return
+	}
+	s.writeJSON(w, http.StatusOK, info)
 }
 
 // handleFeedImage 由桌面端代拉订阅封面后回传手机。

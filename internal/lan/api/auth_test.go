@@ -40,6 +40,37 @@ func TestRandomCode(t *testing.T) {
 	}
 }
 
+// 签名密钥缺失或损坏时必须 fail-closed：清空访问码，且用空密钥签出的
+// token 不能通过校验（HMAC 用 nil key 仍可计算出确定值，否则可离线伪造）。
+func TestInvalidSigningKeyFailsClosed(t *testing.T) {
+	cases := []struct {
+		name string
+		key  string
+	}{
+		{"empty key", ""},
+		{"invalid base64", "!!!not-base64!!!"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := New(Deps{}, nil)
+			s.SetCredentials("ABC23456", tc.key)
+			if got := s.CurrentCode(); got != "" {
+				t.Fatalf("无效签名密钥时访问码应被清空, got %q", got)
+			}
+			if s.VerifyToken(s.IssueToken()) {
+				t.Fatal("无效签名密钥时任何 token 都不应通过校验")
+			}
+		})
+	}
+
+	// 没有访问码时，空密钥签出的 token 也不能通过。
+	s := New(Deps{}, nil)
+	s.SetCredentials("", "")
+	if s.VerifyToken(s.IssueToken()) {
+		t.Fatal("未配置访问码时 token 不应通过校验")
+	}
+}
+
 func TestTokenIssueAndVerify(t *testing.T) {
 	s := newTestService(t)
 	token := s.IssueToken()

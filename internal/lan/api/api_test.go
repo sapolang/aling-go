@@ -59,12 +59,32 @@ func setupAPITestService(t *testing.T) (*Server, http.Handler) {
 
 func TestAPIRequiresAuth(t *testing.T) {
 	_, handler := setupAPITestService(t)
-	for _, path := range []string{"/api/library", "/api/words", "/api/review", "/api/history", "/api/favorites"} {
+	for _, path := range []string{"/api/library", "/api/words", "/api/review", "/api/history", "/api/favorites", "/api/bili-info?bvid=BV1BWsm6bEy1"} {
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
 		if rec.Code != http.StatusUnauthorized {
 			t.Fatalf("%s without auth = %d, want 401", path, rec.Code)
 		}
+	}
+}
+
+func TestAPIBiliInfoValidatesBVID(t *testing.T) {
+	s, handler := setupAPITestService(t)
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/bili-info?bvid=BV1BWsm6bEy1", nil)
+	req.AddCookie(&http.Cookie{Name: AuthCookieName, Value: s.IssueToken()})
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("POST /api/bili-info = %d, want 405", rec.Code)
+	}
+
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/bili-info?bvid=not-a-bvid", nil)
+	req.AddCookie(&http.Cookie{Name: AuthCookieName, Value: s.IssueToken()})
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("非法 bvid = %d, want 400", rec.Code)
 	}
 }
 

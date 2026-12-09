@@ -93,8 +93,12 @@ func NewService(logger *slog.Logger, dataDir string, store *config.Store, assets
 			return store.Settings().LANUseHTTPS
 		}),
 	}
-	// SetCredentials 内部完成签名密钥解码并清空失败计数。
+	// SetCredentials 内部完成签名密钥解码并清空失败计数；密钥缺失/损坏时
+	// 会 fail-closed 清空访问码，这里提示用户重新生成。
 	s.apiSvc.SetCredentials(secrets.LANAccessCode, secrets.LANSigningKey)
+	if secrets.LANAccessCode != "" && s.apiSvc.CurrentCode() == "" {
+		logger.Warn("LAN 访问码已失效：签名密钥缺失或损坏，请在设置页重新生成访问码")
+	}
 	s.certLoader = newCertLoader(s.certPaths())
 	return s
 }
@@ -126,7 +130,8 @@ func (s *Service) certPaths() (string, string) {
 	return certFile, keyFile
 }
 
-// start 按当前协议启动服务：默认 HTTP 内网直连；开启 HTTPS 时需有效证书。
+// start 按当前协议启动服务：默认 HTTPS，需要有效证书；用户显式选择
+// 不安全模式时才以明文 HTTP 监听。
 func (s *Service) start() error {
 	st := s.store.Settings()
 	port := st.LANPort
@@ -192,6 +197,7 @@ func (s *Service) start() error {
 				s.logger.Error("lan server stopped", "error", err)
 			}
 		}()
+		s.logger.Warn("lan service running without HTTPS: access code and media are unencrypted", "addr", addr)
 	}
 	s.logger.Info("lan service started", "addr", addr, "https", st.LANUseHTTPS)
 	return nil
@@ -368,8 +374,9 @@ func (s *Service) SetPublicURL(url string) Result {
 	return Result{OK: true}
 }
 
-// SetUseHTTPS 切换访问协议。默认 HTTP 内网直连，无需证书；
-// 切到 HTTPS 需先放好证书。运行中的切换需先关闭服务，避免 Cookie 的 Secure
+// SetUseHTTPS 切换访问协议。默认使用 HTTPS；切到 HTTP 属于显式的
+// 「不安全模式」，访问码与媒体会明文传输且浏览器不注册 Service Worker，
+// PWA 安装不可用。运行中的切换需先关闭服务，避免 Cookie 的 Secure
 // 属性与当前协议不一致导致登录失效。
 func (s *Service) SetUseHTTPS(use bool) Result {
 	s.mu.RLock()
