@@ -31,8 +31,13 @@ func TrayTemplateIcon(src []byte) ([]byte, error) {
 		for x := range size {
 			sx := x0 + x*crop/size
 			sy := y0 + y*crop/size
-			r, g, b, _ := img.At(sx, sy).RGBA()
-			lum := (int(r>>8)*299 + int(g>>8)*587 + int(b>>8)*114) / 1000
+			pixel := color.NRGBAModel.Convert(img.At(sx, sy)).(color.NRGBA)
+			// 源图透明区域直接输出透明，否则 RGBA() 会把透明像素的 0 值
+			// 误判成深色笔画，在模板图标上形成黑块。
+			if pixel.A < 128 {
+				continue
+			}
+			lum := (int(pixel.R)*299 + int(pixel.G)*587 + int(pixel.B)*114) / 1000
 			alpha := uint8(0)
 			if lum < 150 {
 				alpha = 255
