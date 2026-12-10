@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"aling-go/internal/content"
+	"aling-go/internal/dict"
 	"aling-go/internal/study"
 	"aling-go/internal/tts"
 )
@@ -44,9 +45,43 @@ type Deps struct {
 	Feed       *content.FeedService
 	PDF        *content.PDFService
 	WebArticle *content.WebArticleService
+	// Transcriber 提供本地媒体转录能力，复用桌面端的 WhisperService。
+	// 为 nil 时不提供转录接口。
+	Transcriber Transcriber
 	// LookupPhonetic 从词库查单词音标，用于补全生词表里缺失的 phonetic。
 	// 为 nil 时不补全。
 	LookupPhonetic func(word string) string
+	// Dict 提供分级词书能力，复用桌面端的 DictService。为 nil 时相关接口返回 503。
+	Dict DictSource
+	// Article 提供新概念文章能力，复用桌面端的 ArticleService。为 nil 时相关接口返回 503。
+	Article ArticleSource
+}
+
+// ArticleSource 是文章阅读的窄接口，只暴露手机端需要的方法。
+// 用接口而非具体 service，便于测试时注入假实现。
+type ArticleSource interface {
+	GetCategories() []content.ArticleCategory
+	GetArticles(categoryEnName string) []content.ArticleItem
+	GetArticle(id int) *content.ArticleItem
+	GetTypingProgress(articleID int, mode string) *content.TypingProgress
+	SaveTypingProgress(progress content.TypingProgress)
+}
+
+// DictSource 是分级词书的窄接口，只暴露手机端需要的方法。
+// 用接口而非具体 service，便于测试时注入假实现。
+type DictSource interface {
+	DbDictLookup(word string) *dict.DictWord
+	DbDictTags() []dict.DictTag
+	DbDictWords(tag string) []dict.DictWord
+	DbDictGetProgress(tag string) int
+	DbDictSaveProgress(tag string, index int)
+	DbDictAddToWordList(words []dict.DictWord) study.DictAddResult
+}
+
+// Transcriber 是转录能力的窄接口，让手机端接口只依赖需要的方法，
+// 也便于测试时注入假实现。
+type Transcriber interface {
+	TranscribeAt(filePath string, playPosition float64) ([]content.SubtitleItem, error)
 }
 
 type failState struct {
@@ -65,6 +100,17 @@ type Server struct {
 	code       string
 	signingKey []byte
 	fails      map[string]*failState
+
+	// transcribeMu 保护 transcribeJobs：手机端触发的异步转录状态，按媒体路径索引。
+	transcribeMu   sync.RWMutex
+	transcribeJobs map[string]*transcribeJob
+}
+
+// transcribeJob 记录一次异步转录的状态，供手机端轮询。
+type transcribeJob struct {
+	Status string `json:"status"` // running / done / failed
+	Error  string `json:"error,omitempty"`
+	Count  int    `json:"count,omitempty"`
 }
 
 // New 创建白名单接口服务。useHTTPS 为 nil 时按 HTTP 处理。
@@ -72,7 +118,11 @@ func New(deps Deps, useHTTPS func() bool) *Server {
 	if useHTTPS == nil {
 		useHTTPS = func() bool { return false }
 	}
-	return &Server{deps: deps, useHTTPS: useHTTPS, fails: make(map[string]*failState)}
+	return &Server{
+		deps: deps, useHTTPS: useHTTPS,
+		fails:          make(map[string]*failState),
+		transcribeJobs: make(map[string]*transcribeJob),
+	}
 }
 
 // SetCredentials 更新访问码与签名密钥，轮换后旧 Cookie 全部失效，并清空失败计数。

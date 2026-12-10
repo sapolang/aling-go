@@ -151,6 +151,40 @@ func TestSubtitleCacheRoundTrip(t *testing.T) {
 	}
 }
 
+func TestGetCachedSubtitlesReadsLegacyTimeFields(t *testing.T) {
+	s := newTestLibraryService(t)
+	file := writeTestFile(t, "legacy-time.mp4")
+
+	// 早期缓存用 start/end 字段名，时间不为零；当前反序列化不应把它们清零。
+	cacheDir := filepath.Join(s.dataDir, "subtitle-cache")
+	if err := os.MkdirAll(cacheDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	legacy := `[{"start":1.5,"end":3.25,"text":"hello"}]`
+	cachePath := filepath.Join(cacheDir, md5Hash(file)+".json")
+	if err := os.WriteFile(cachePath, []byte(legacy), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	got := s.GetCachedSubtitles(file)
+	if len(got) != 1 {
+		t.Fatalf("got %d items, want 1", len(got))
+	}
+	if got[0].StartTime != 1.5 || got[0].EndTime != 3.25 {
+		t.Fatalf("legacy time fields lost: %+v", got[0])
+	}
+}
+
+func TestGetCachedSubtitlesPrefersCurrentTimeFields(t *testing.T) {
+	var item SubtitleItem
+	if err := json.Unmarshal([]byte(`{"startTime":8,"endTime":9,"start":1,"end":2,"text":"x"}`), &item); err != nil {
+		t.Fatal(err)
+	}
+	if item.StartTime != 8 || item.EndTime != 9 {
+		t.Fatalf("current time fields should win: %+v", item)
+	}
+}
+
 func TestGetCachedSubtitlesConvertsLegacyChineseWithoutRewriting(t *testing.T) {
 	s := newTestLibraryService(t)
 	file := writeTestFile(t, "legacy.mp4")

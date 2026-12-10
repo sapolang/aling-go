@@ -129,6 +129,8 @@ func registerServices(app *application.App, dataDir string, store *config.Store,
 	// 整份字幕翻译复用 AI 服务与字幕缓存
 	subtitleTranslateSvc := content.NewSubtitleTranslateService(librarySvc, platformSvc, aiSvc)
 	wordSvc := study.NewWordService(app)
+	dictSvc := study.NewDictService(app)
+	articleSvc := content.NewArticleService(app)
 	favoriteSvc := study.NewFavoriteService(app)
 	ttsSvc := tts.NewService(app, dataDir)
 	// 手机 PWA 复用现有 service，独立监听 HTTPS 端口
@@ -137,15 +139,18 @@ func registerServices(app *application.App, dataDir string, store *config.Store,
 		fatal("sub frontend dist: %v", err)
 	}
 	lanSvc := lan.NewService(app.Logger, dataDir, store, distFS, lan.Deps{
-		Media:      mediaSvc,
-		Library:    librarySvc,
-		History:    historySvc,
-		Words:      wordSvc,
-		Favorites:  favoriteSvc,
-		TTS:        ttsSvc,
-		Feed:       feedSvc,
-		PDF:        pdfSvc,
-		WebArticle: webArticleSvc,
+		Media:       mediaSvc,
+		Library:     librarySvc,
+		History:     historySvc,
+		Words:       wordSvc,
+		Dict:        dictSvc,
+		Article:     articleSvc,
+		Favorites:   favoriteSvc,
+		TTS:         ttsSvc,
+		Feed:        feedSvc,
+		PDF:         pdfSvc,
+		WebArticle:  webArticleSvc,
+		Transcriber: whisperSvc,
 		LookupPhonetic: func(word string) string {
 			if entry := dict.Lookup(word); entry != nil {
 				return entry.Phonetic
@@ -155,9 +160,9 @@ func registerServices(app *application.App, dataDir string, store *config.Store,
 	})
 	services := []application.Service{
 		application.NewService(wordSvc),
-		application.NewService(study.NewDictService(app)),
+		application.NewService(dictSvc),
 		application.NewService(favoriteSvc),
-		application.NewService(content.NewArticleService(app)),
+		application.NewService(articleSvc),
 		application.NewService(webArticleSvc),
 		application.NewService(librarySvc),
 		application.NewService(pdfSvc),
