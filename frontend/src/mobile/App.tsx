@@ -2078,7 +2078,9 @@ function ArticleStudyView({ article }: { article: ArticleItem }) {
   const [addedWords, setAddedWords] = useState<Set<string>>(new Set())
   const [completed, setCompleted] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [audioPlaying, setAudioPlaying] = useState(false)
   const audioRef = useRef<HTMLAudioElement>(null)
+  const audioURL = detail ? articleAudioURL(detail.audioSrc) : ''
 
   useEffect(() => {
     let cancelled = false
@@ -2101,6 +2103,11 @@ function ArticleStudyView({ article }: { article: ArticleItem }) {
     }
   }, [article.id])
 
+  useEffect(() => {
+    const el = audioRef.current
+    return () => el?.pause()
+  }, [audioURL])
+
   // 阅读进度：离开或点击"标记读完"时保存位置（此处以是否读完为主）。
   const markDone = async () => {
     if (saving) return
@@ -2121,7 +2128,6 @@ function ArticleStudyView({ article }: { article: ArticleItem }) {
 
   const originals = articleLines(detail.text)
   const translations = articleLines(detail.textTranslate)
-  const audioURL = articleAudioURL(detail.audioSrc)
 
   return (
     <div className="m-article-read">
@@ -2136,16 +2142,35 @@ function ArticleStudyView({ article }: { article: ArticleItem }) {
           <button
             type="button"
             className="m-speak"
-            aria-label="播放课文音频"
-            onClick={() => audioRef.current?.play()}
+            data-active={audioPlaying}
+            aria-label={audioPlaying ? '暂停课文音频' : '播放课文音频'}
+            onClick={() => {
+              const el = audioRef.current
+              if (!el) return
+              if (el.paused) void el.play().catch(() => setAudioPlaying(false))
+              else el.pause()
+            }}
           >
             <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor">
-              <path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02z" />
+              {audioPlaying ? (
+                <path d="M6 5h4v14H6zm8 0h4v14h-4z" />
+              ) : (
+                <path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02z" />
+              )}
             </svg>
           </button>
         )}
       </div>
-      {audioURL && <audio ref={audioRef} src={audioURL} preload="none" />}
+      {audioURL && (
+        <audio
+          ref={audioRef}
+          src={audioURL}
+          preload="none"
+          onPlay={() => setAudioPlaying(true)}
+          onPause={() => setAudioPlaying(false)}
+          onEnded={() => setAudioPlaying(false)}
+        />
+      )}
 
       <div className="m-article-lines">
         {originals.map((line, i) => {
