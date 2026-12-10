@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"aling-go/internal/content"
+	"aling-go/internal/dict"
 	"aling-go/internal/study"
 	"aling-go/internal/tts"
 )
@@ -50,6 +51,31 @@ type Deps struct {
 	// LookupPhonetic 从词库查单词音标，用于补全生词表里缺失的 phonetic。
 	// 为 nil 时不补全。
 	LookupPhonetic func(word string) string
+	// Dict 提供分级词书能力，复用桌面端的 DictService。为 nil 时相关接口返回 503。
+	Dict DictSource
+	// Article 提供新概念文章能力，复用桌面端的 ArticleService。为 nil 时相关接口返回 503。
+	Article ArticleSource
+}
+
+// ArticleSource 是文章阅读的窄接口，只暴露手机端需要的方法。
+// 用接口而非具体 service，便于测试时注入假实现。
+type ArticleSource interface {
+	GetCategories() []content.ArticleCategory
+	GetArticles(categoryEnName string) []content.ArticleItem
+	GetArticle(id int) *content.ArticleItem
+	GetTypingProgress(articleID int, mode string) *content.TypingProgress
+	SaveTypingProgress(progress content.TypingProgress)
+}
+
+// DictSource 是分级词书的窄接口，只暴露手机端需要的方法。
+// 用接口而非具体 service，便于测试时注入假实现。
+type DictSource interface {
+	DbDictLookup(word string) *dict.DictWord
+	DbDictTags() []dict.DictTag
+	DbDictWords(tag string) []dict.DictWord
+	DbDictGetProgress(tag string) int
+	DbDictSaveProgress(tag string, index int)
+	DbDictAddToWordList(words []dict.DictWord) study.DictAddResult
 }
 
 // Transcriber 是转录能力的窄接口，让手机端接口只依赖需要的方法，

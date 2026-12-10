@@ -1,10 +1,14 @@
 import {
+  createContext,
   useCallback,
+  useContext,
   useEffect,
   useMemo,
   useRef,
   useState,
   type ChangeEvent,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
   type RefObject,
   type TouchEvent,
 } from 'react'
@@ -40,6 +44,7 @@ import type {
 import { CJK_RE, patchCjkText, type CjkTextItem } from './pdfCjk'
 import {
   api,
+  articleAudioURL,
   authenticate,
   bilibiliEmbedURL,
   clearStoredCode,
@@ -51,6 +56,12 @@ import {
   setUnauthorizedHandler,
   thumbnailURL,
   youtubeEmbedURL,
+  type ArticleCategory,
+  type ArticleDetail,
+  type ArticleItem,
+  type BiliPart,
+  type DictBook,
+  type DictEntry,
   type Feed,
   type FeedEpisode,
   type HistoryEntry,
@@ -71,6 +82,10 @@ type Layer =
   | { kind: 'read'; file: LibraryFile; title: string }
   | { kind: 'episode'; episode: FeedEpisode; title: string }
   | { kind: 'episodeList'; feed: Feed; title: string }
+  | { kind: 'dictBooks'; title: string }
+  | { kind: 'dictRecite'; book: DictBook; title: string }
+  | { kind: 'articleList'; title: string }
+  | { kind: 'articleRead'; article: ArticleItem; title: string }
 
 const pageMeta: Record<Tab, { title: string; subtitle: string }> = {
   library: { title: '素材', subtitle: '随手听，随时学' },
@@ -96,14 +111,262 @@ function formatTime(seconds: number): string {
   return `${h > 0 ? `${h}:` : ''}${mm}:${String(s).padStart(2, '0')}`
 }
 
+// ---------- 长按查词：文章正文与字幕共用底部查词卡片 ----------
+type LookupHandler = (word: string, sentence: string, onSaved?: (word: string) => void) => void
+const WordLookupContext = createContext<LookupHandler>(() => {})
+function useWordLookup() {
+  return useContext(WordLookupContext)
+}
+
+// ECDICT 标签码 → 中文考试标签，与桌面端 WordHoverCard 保持一致。
+const WORD_TAG_LABELS: Record<string, string> = {
+  zk: '中考',
+  gk: '高考',
+  cet4: '四级',
+  cet6: '六级',
+  ky: '考研',
+  toefl: '托福',
+  ielts: '雅思',
+}
+function wordTagLabels(tag: string) {
+  return tag
+    .split(/[\s,]+/)
+    .filter(Boolean)
+    .map((t) => WORD_TAG_LABELS[t.toLowerCase()] || t)
+}
+// 把 "n. 苹果" 拆成词性 + 释义。
+function splitWordPos(line: string) {
+  const m = line.match(/^([a-z]+\.)\s*(.*)$/i)
+  return m ? { pos: m[1], text: m[2] } : { pos: '', text: line }
+}
+
+// 单词查词状态按 DOM 节点存，避免字幕随播放刷新时定时器丢失。
+const wordLookupState = new WeakMap<
+  Element,
+  { timer: number | null; x: number; y: number; fired: boolean }
+>()
+// 生成单词查词事件：长按 420ms 或点击都能打开查词卡片。
+// 移动端长按单词时浏览器会发 pointercancel / contextmenu，不能据此取消计时器，
+// 只靠位移判断是否在滚动；fired 标记避免长按后紧接着的 click 重复打开。
+function lookupWordProps(onLookup: () => void) {
+  return {
+    onPointerDown: (e: ReactPointerEvent<HTMLSpanElement>) => {
+      const el = e.currentTarget
+      wordLookupState.set(el, { timer: null, x: e.clientX, y: e.clientY, fired: false })
+      const st = wordLookupState.get(el)!
+      st.timer = window.setTimeout(() => {
+        st.fired = true
+        st.timer = null
+        onLookup()
+      }, 420)
+    },
+    onPointerMove: (e: ReactPointerEvent<HTMLSpanElement>) => {
+      const st = wordLookupState.get(e.currentTarget)
+      // 明显滑动视为滚动，取消长按；14px 容忍手指轻微抖动。
+      if (
+        st &&
+        st.timer !== null &&
+        (Math.abs(e.clientX - st.x) > 14 || Math.abs(e.clientY - st.y) > 14)
+      ) {
+        window.clearTimeout(st.timer)
+        st.timer = null
+      }
+    },
+    onPointerUp: (e: ReactPointerEvent<HTMLSpanElement>) => {
+      const st = wordLookupState.get(e.currentTarget)
+      if (st && st.timer !== null) {
+        window.clearTimeout(st.timer)
+        st.timer = null
+      }
+    },
+    // 阻止系统长按弹出的选词菜单，否则手势会被系统接管。
+    onContextMenu: (e: ReactMouseEvent<HTMLSpanElement>) => e.preventDefault(),
+    // 点击兜底：长按没被系统识别时点一下也能查词；长按已触发的 click 不再重复。
+    onClick: (e: ReactMouseEvent<HTMLSpanElement>) => {
+      const st = wordLookupState.get(e.currentTarget)
+      if (st && st.fired) {
+        st.fired = false
+        e.stopPropagation()
+        return
+      }
+      e.stopPropagation()
+      onLookup()
+    },
+  }
+}
+
+// 手机端查词卡片：底部抽屉，展示词典详情并支持朗读与收藏。
+function WordLookupSheet({
+  word,
+  sentence,
+  onSaved,
+  onClose,
+}: {
+  word: string
+  sentence: string
+  onSaved?: (word: string) => void
+  onClose: () => void
+}) {
+  const [entry, setEntry] = useState<DictEntry | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [exists, setExists] = useState(false)
+  const [added, setAdded] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    let cancelled = false
+    Promise.all([api.dictLookup(word), api.words()])
+      .then(([e, words]) => {
+        if (cancelled) return
+        setEntry(e)
+        const key = (e?.word || word).toLowerCase()
+        setExists(words.some((w) => w.word.toLowerCase() === key))
+      })
+      .catch((err) => {
+        if (!cancelled) setError(err instanceof Error ? err.message : '查询失败')
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [word])
+
+  const handleSave = async () => {
+    if (!entry || exists || added || saving) return
+    const today = new Date().toISOString().split('T')[0]
+    setSaving(true)
+    try {
+      await api.addWords([
+        {
+          word: entry.word,
+          definition: entry.translation + (entry.definition ? '\n' + entry.definition : ''),
+          phonetic: entry.phonetic,
+          example: sentence,
+          tags: entry.tag,
+          level: 1,
+          next_review: today,
+          repetitions: 0,
+          efactor: 2.5,
+          interval: 0,
+        },
+      ])
+      setAdded(true)
+      onSaved?.(entry.word)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '收藏失败')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const marked = added || exists
+  const tags = entry ? wordTagLabels(entry.tag || '') : []
+  const lines = (entry?.translation || '')
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean)
+
+  return (
+    <div
+      className="m-word-sheet"
+      onTouchStart={(e) => e.stopPropagation()}
+      onTouchEnd={(e) => e.stopPropagation()}
+      onClick={onClose}
+    >
+      <div className="m-word-sheet-panel" onClick={(e) => e.stopPropagation()}>
+        <div className="m-word-sheet-head">
+          <span>查词</span>
+          <button type="button" aria-label="关闭" onClick={onClose}>
+            <X size={18} />
+          </button>
+        </div>
+        {loading ? (
+          <p className="m-hint">查询中…</p>
+        ) : error ? (
+          <p className="m-error">{error}</p>
+        ) : entry ? (
+          <>
+            <div className="m-word-sheet-word">
+              <strong>{entry.word}</strong>
+              {entry.phonetic && <span className="m-phonetic">/{entry.phonetic}/</span>}
+              <button
+                type="button"
+                className="m-speak"
+                aria-label="朗读单词"
+                data-active={getSpeakingKey() === `lookup-${entry.word}`}
+                onClick={() => void speak(entry.word, `lookup-${entry.word}`)}
+              >
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor">
+                  <path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02z" />
+                </svg>
+              </button>
+              <button
+                type="button"
+                className="m-word-sheet-star"
+                aria-label={marked ? '已在生词本' : '收藏到生词本'}
+                disabled={marked || saving}
+                onClick={() => void handleSave()}
+              >
+                {marked ? '★ 已收藏' : saving ? '收藏中…' : '☆ 收藏'}
+              </button>
+            </div>
+            {(tags.length > 0 || entry.pos) && (
+              <div className="m-word-sheet-tags">
+                {entry.pos && <span className="m-word-sheet-pos">{entry.pos}</span>}
+                {tags.map((t) => (
+                  <span key={t}>{t}</span>
+                ))}
+              </div>
+            )}
+            {lines.length > 0 && (
+              <div className="m-word-sheet-lines">
+                {lines.map((line, i) => {
+                  const { pos, text } = splitWordPos(line)
+                  return (
+                    <p key={i}>
+                      {pos && <span className="m-word-sheet-pos">{pos}</span>}
+                      {text}
+                    </p>
+                  )
+                })}
+              </div>
+            )}
+            {entry.definition && <p className="m-word-sheet-def">{entry.definition}</p>}
+          </>
+        ) : (
+          <p className="m-hint">词典未收录该词</p>
+        )}
+      </div>
+    </div>
+  )
+}
+
 // 字幕文本按换行拆成原文与译文：翻译过的字幕是 "原文\n译文"，
 // 前半句用正常字重，译文用弱化样式独占一行，避免整段挤在一起。
 function SubtitleText({ text, focus = false }: { text: string; focus?: boolean }) {
+  const openLookup = useWordLookup()
   const [original, ...rest] = text.split('\n')
   const translation = rest.join('\n').trim()
   return (
     <span className={focus ? 'm-subtitle-text m-subtitle-text-focus' : 'm-subtitle-text'}>
-      <span className="m-subtitle-original">{original}</span>
+      <span className="m-subtitle-original">
+        {original.split(/(\s+)/).map((part, i) => {
+          const clean = part.replace(/[^a-zA-Z\-']/g, '')
+          if (clean.length < 2) return <span key={i}>{part}</span>
+          return (
+            <span
+              key={i}
+              className="m-lookup-word"
+              {...lookupWordProps(() => openLookup(clean, original))}
+            >
+              {part}
+            </span>
+          )
+        })}
+      </span>
       {translation && <span className="m-subtitle-translation">{translation}</span>}
     </span>
   )
@@ -1014,7 +1277,13 @@ const GRADE_OPTIONS = [
   { grade: 5, label: '简单' },
 ] as const
 
-function WordsView() {
+function WordsView({
+  onOpenDict,
+  onOpenArticles,
+}: {
+  onOpenDict: () => void
+  onOpenArticles: () => void
+}) {
   const [allWords, setAllWords] = useState<Word[]>([])
   const [reviewWords, setReviewWords] = useState<Word[]>([])
   const [mode, setMode] = useState<'all' | 'review'>('all')
@@ -1023,6 +1292,13 @@ function WordsView() {
   const [error, setError] = useState('')
   const [submitted, setSubmitted] = useState<number | null>(null)
   const [, forceSpeakUpdate] = useState(0)
+  // 极简背诵：翻卡 + 四档评分 + 自动下一个，队列是进入时的待复习快照，
+  // 打分后同步移除，不引入每日上限和进度统计。
+  const [reciting, setReciting] = useState(false)
+  const [reciteQueue, setReciteQueue] = useState<Word[]>([])
+  const [reciteIndex, setReciteIndex] = useState(0)
+  const [flipped, setFlipped] = useState(false)
+  const [grading, setGrading] = useState(false)
 
   useEffect(() => () => stopSpeaking(), [])
 
@@ -1055,6 +1331,30 @@ function WordsView() {
     }
   }
 
+  const startRecite = () => {
+    setReciteQueue(reviewWords)
+    setReciteIndex(0)
+    setFlipped(false)
+    setReciting(true)
+  }
+
+  // 背诵模式打分：复用提交接口，成功后同时从待复习列表移除，翻回正面进入下一个。
+  const reciteGrade = async (quality: number) => {
+    const current = reciteQueue[reciteIndex]
+    if (!current || grading) return
+    setGrading(true)
+    try {
+      await api.submitReview(current.id, quality)
+      setReviewWords((prev) => prev.filter((w) => w.id !== current.id))
+      setFlipped(false)
+      setReciteIndex((i) => i + 1)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '提交失败')
+    } finally {
+      setGrading(false)
+    }
+  }
+
   // 生词页使用“工具栏固定 + 列表滚动”的布局，加载态和错误态也放进可滚动区域，
   // 避免内容超出固定高度后被裁掉。
   if (loading)
@@ -1069,6 +1369,96 @@ function WordsView() {
         <p className="m-error">{error}</p>
       </div>
     )
+
+  if (reciting) {
+    const current = reciteQueue[reciteIndex]
+    const finished = reciteIndex >= reciteQueue.length
+    return (
+      <div className="m-recite">
+        <div className="m-recite-head">
+          <button className="m-recite-exit" onClick={() => setReciting(false)}>
+            <ChevronLeft size={18} />
+            退出
+          </button>
+          <span className="m-recite-progress">
+            {finished ? '已完成' : `${reciteIndex + 1} / ${reciteQueue.length}`}
+          </span>
+        </div>
+        {finished ? (
+          <div className="m-recite-done">
+            <p className="m-recite-done-title">背诵完成</p>
+            <p className="m-hint">本次复习了 {reciteQueue.length} 个词</p>
+            <button className="m-recite-again" onClick={() => setReciting(false)}>
+              返回生词
+            </button>
+          </div>
+        ) : (
+          <>
+            <div
+              className={`m-recite-card${flipped ? ' m-recite-card--flipped' : ''}`}
+              role="button"
+              tabIndex={0}
+              aria-label={flipped ? '翻回正面' : '翻面看释义'}
+              onClick={() => setFlipped((v) => !v)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault()
+                  setFlipped((v) => !v)
+                }
+              }}
+            >
+              <div className="m-recite-word-row">
+                <span className="m-recite-word">{current.word}</span>
+                <button
+                  type="button"
+                  className="m-speak"
+                  data-active={getSpeakingKey() === `word-${current.id}`}
+                  aria-label={`朗读 ${current.word}`}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    void speak(current.word, `word-${current.id}`, () =>
+                      forceSpeakUpdate((n) => n + 1),
+                    )
+                  }}
+                  onKeyDown={(e) => e.stopPropagation()}
+                >
+                  <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor">
+                    <path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z" />
+                  </svg>
+                </button>
+              </div>
+              {current.phonetic && <span className="m-phonetic">/{current.phonetic}/</span>}
+              {flipped && (
+                <>
+                  {current.definition && <span className="m-definition">{current.definition}</span>}
+                  {current.example && <span className="m-example">{current.example}</span>}
+                </>
+              )}
+              <span className="m-recite-hint">
+                {flipped ? '点击翻回正面' : '点击卡片翻面看释义'}
+              </span>
+            </div>
+            <div className="m-grade m-recite-grade">
+              {flipped ? (
+                GRADE_OPTIONS.map((option) => (
+                  <button
+                    key={option.grade}
+                    data-grade={option.grade}
+                    disabled={grading}
+                    onClick={() => void reciteGrade(option.grade)}
+                  >
+                    {option.label}
+                  </button>
+                ))
+              ) : (
+                <span className="m-recite-grade-hint">先翻面再评分</span>
+              )}
+            </div>
+          </>
+        )}
+      </div>
+    )
+  }
 
   const source = mode === 'all' ? allWords : reviewWords
   const keyword = query.trim().toLowerCase()
@@ -1101,6 +1491,21 @@ function WordsView() {
             待复习 {reviewWords.length}
           </button>
         </div>
+        {mode === 'review' && reviewWords.length > 0 && (
+          <button className="m-recite-start" onClick={startRecite}>
+            开始背诵
+          </button>
+        )}
+        <button className="m-dict-entry" onClick={onOpenDict}>
+          <BookOpen size={17} />
+          分级词书
+          <ChevronRight size={16} />
+        </button>
+        <button className="m-dict-entry" onClick={onOpenArticles}>
+          <BookOpen size={17} />
+          新概念文章
+          <ChevronRight size={16} />
+        </button>
       </div>
 
       <div className="m-words-list">
@@ -1269,6 +1674,493 @@ function formatDuration(seconds: number): string {
   return formatTime(seconds)
 }
 
+const DICT_LABELS: Record<string, string> = {
+  zk: '中考',
+  gk: '高考',
+  cet4: 'CET-4',
+  cet6: 'CET-6',
+  ky: '考研',
+  toefl: 'TOEFL',
+  ielts: 'IELTS',
+  gre: 'GRE',
+}
+
+const dictLabel = (tag: string) => DICT_LABELS[tag] || tag.toUpperCase()
+
+// DictBooksView 列出桌面端词典的各分级词书，显示本机学习进度，点击进入背诵。
+function DictBooksView({ onOpen }: { onOpen: (book: DictBook) => void }) {
+  const [books, setBooks] = useState<DictBook[]>([])
+  const [progress, setProgress] = useState<Record<string, number>>({})
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    let cancelled = false
+    api
+      .dictBooks()
+      .then((data) => {
+        if (cancelled) return
+        setBooks(data || [])
+        return Promise.all(
+          (data || []).map(async (book) => {
+            try {
+              const p = await api.dictProgress(book.tag)
+              return [book.tag, p.index] as const
+            } catch {
+              return [book.tag, 0] as const
+            }
+          }),
+        ).then((entries) => {
+          if (!cancelled) setProgress(Object.fromEntries(entries))
+        })
+      })
+      .catch((err) => {
+        if (!cancelled) setError(err instanceof Error ? err.message : '加载失败')
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  if (loading)
+    return (
+      <div className="m-dict-grid">
+        <LoadingCards />
+      </div>
+    )
+  if (error) return <p className="m-error">{error}</p>
+  if (books.length === 0) return <p className="m-hint">暂无分级词书。</p>
+
+  return (
+    <div className="m-dict-grid">
+      {books.map((book) => {
+        const learned = progress[book.tag] || 0
+        const pct = book.count > 0 ? Math.min(100, (learned / book.count) * 100) : 0
+        return (
+          <button key={book.tag} className="m-dict-book" onClick={() => onOpen(book)}>
+            <BookOpen size={26} />
+            <span className="m-dict-book-name">{dictLabel(book.tag)}</span>
+            <span className="m-dict-book-meta">
+              {learned > 0
+                ? `学到 ${Math.min(learned, book.count)} / ${book.count}`
+                : `${book.count} 词`}
+            </span>
+            {learned > 0 && (
+              <span className="m-dict-book-bar">
+                <span style={{ width: `${pct}%` }} />
+              </span>
+            )}
+          </button>
+        )
+      })}
+    </div>
+  )
+}
+
+// DictReciteView 分级背诵：翻卡看释义，认识/不认识自动推进，进度保存到桌面端共享的词书进度。
+// 结束时可把标记为"不认识"的词批量加入生词本。
+function DictReciteView({ book }: { book: DictBook }) {
+  const [words, setWords] = useState<DictEntry[]>([])
+  const [index, setIndex] = useState(0)
+  const [flipped, setFlipped] = useState(false)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const [unknown, setUnknown] = useState<DictEntry[]>([])
+  const [saving, setSaving] = useState(false)
+  const [added, setAdded] = useState(false)
+
+  useEffect(() => {
+    let cancelled = false
+    Promise.all([api.dictWords(book.tag), api.dictProgress(book.tag)])
+      .then(([data, progress]) => {
+        if (cancelled) return
+        setWords(data || [])
+        // 上次背到的位置继续；越界时从头开始。
+        setIndex(progress.index > 0 && progress.index < (data || []).length ? progress.index : 0)
+      })
+      .catch((err) => {
+        if (!cancelled) setError(err instanceof Error ? err.message : '加载词书失败')
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [book.tag])
+
+  const current = words[index]
+  const finished = !loading && !error && index >= words.length
+
+  const advance = (known: boolean) => {
+    if (!current) return
+    const next = index + 1
+    if (!known) setUnknown((prev) => [...prev, current])
+    setFlipped(false)
+    setIndex(next)
+    // 进度按词条索引保存，与桌面端共用；每次推进都落盘，退出也不丢。
+    void api.dictSaveProgress(book.tag, next).catch(() => {})
+  }
+
+  const addUnknown = async () => {
+    if (unknown.length === 0 || saving || added) return
+    setSaving(true)
+    try {
+      await api.dictAdd(unknown)
+      setAdded(true)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '加入生词本失败')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  if (loading)
+    return (
+      <div className="m-recite">
+        <p className="m-hint">正在加载词书…</p>
+      </div>
+    )
+  if (error)
+    return (
+      <div className="m-recite">
+        <p className="m-error">{error}</p>
+      </div>
+    )
+
+  if (finished) {
+    return (
+      <div className="m-recite">
+        <div className="m-recite-head">
+          <span className="m-recite-progress">已完成</span>
+        </div>
+        <div className="m-recite-done">
+          <p className="m-recite-done-title">背诵完成</p>
+          <p className="m-hint">
+            本词书共 {words.length} 词，本次不认识 {unknown.length} 词
+          </p>
+          {unknown.length > 0 && (
+            <button
+              className="m-recite-again"
+              disabled={saving || added}
+              onClick={() => void addUnknown()}
+            >
+              {added ? '已加入生词本' : saving ? '正在加入…' : `加入生词本 (${unknown.length})`}
+            </button>
+          )}
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <div className="m-recite">
+      <div className="m-recite-head">
+        <span className="m-dict-recite-label">{dictLabel(book.tag)}</span>
+        <span className="m-recite-progress">
+          {index + 1} / {words.length}
+        </span>
+      </div>
+      <div
+        className={`m-recite-card${flipped ? ' m-recite-card--flipped' : ''}`}
+        role="button"
+        tabIndex={0}
+        aria-label={flipped ? '翻回正面' : '翻面看释义'}
+        onClick={() => setFlipped((v) => !v)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault()
+            setFlipped((v) => !v)
+          }
+        }}
+      >
+        <div className="m-recite-word-row">
+          <span className="m-recite-word">{current.word}</span>
+          <button
+            type="button"
+            className="m-speak"
+            aria-label={`朗读 ${current.word}`}
+            onClick={(e) => {
+              e.stopPropagation()
+              void speak(current.word, `dict-${current.word}`)
+            }}
+            onKeyDown={(e) => e.stopPropagation()}
+          >
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor">
+              <path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z" />
+            </svg>
+          </button>
+        </div>
+        {current.phonetic && <span className="m-phonetic">/{current.phonetic}/</span>}
+        {flipped && (
+          <>
+            {current.translation && <span className="m-definition">{current.translation}</span>}
+            {current.pos && <span className="m-dict-pos">{current.pos}</span>}
+          </>
+        )}
+        <span className="m-recite-hint">{flipped ? '点击翻回正面' : '点击卡片翻面看释义'}</span>
+      </div>
+      <div className="m-grade m-recite-grade">
+        {flipped ? (
+          <>
+            <button data-grade="1" onClick={() => advance(false)}>
+              不认识
+            </button>
+            <button data-grade="5" onClick={() => advance(true)}>
+              认识
+            </button>
+          </>
+        ) : (
+          <span className="m-recite-grade-hint">翻面后选择认识或不认识</span>
+        )}
+      </div>
+    </div>
+  )
+}
+
+// 新概念文章列表：按分类（新概念一～四册）展示，显示每册篇数。
+function ArticleListView({ onOpen }: { onOpen: (item: ArticleItem, title: string) => void }) {
+  const [categories, setCategories] = useState<ArticleCategory[]>([])
+  const [active, setActive] = useState<ArticleCategory | null>(null)
+  const [articles, setArticles] = useState<ArticleItem[]>([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    let cancelled = false
+    api
+      .articleCategories()
+      .then((cats) => {
+        if (!cancelled) setCategories(cats || [])
+      })
+      .catch((err) => {
+        if (!cancelled) setError(err instanceof Error ? err.message : '加载失败')
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  const openCategory = (cat: ArticleCategory) => {
+    setActive(cat)
+    setLoading(true)
+    api
+      .articleList(cat.enName)
+      .then((items) => {
+        setArticles(items || [])
+      })
+      .catch((err) => {
+        setError(err instanceof Error ? err.message : '加载失败')
+      })
+      .finally(() => {
+        setLoading(false)
+      })
+  }
+
+  if (loading && !active) return <p className="m-hint">正在加载文章…</p>
+  if (error) return <p className="m-error">{error}</p>
+
+  if (!active) {
+    return (
+      <div className="m-article-books">
+        {categories.length === 0 && <p className="m-hint">暂无文章分类</p>}
+        {categories.map((cat) => (
+          <button
+            key={cat.id}
+            type="button"
+            className="m-article-book"
+            onClick={() => openCategory(cat)}
+          >
+            <span className="m-article-book-name">{cat.name}</span>
+            <span className="m-article-book-count">{cat.length} 篇</span>
+          </button>
+        ))}
+      </div>
+    )
+  }
+
+  return (
+    <div className="m-article-list">
+      <button
+        type="button"
+        className="m-article-back"
+        onClick={() => {
+          setActive(null)
+          setArticles([])
+          setError('')
+        }}
+      >
+        ← 全部册
+      </button>
+      <p className="m-article-desc">{active.description}</p>
+      {loading && <p className="m-hint">正在加载文章…</p>}
+      {!loading && articles.length === 0 && <p className="m-hint">该册暂无文章</p>}
+      {articles.map((item, i) => (
+        <button
+          key={item.id}
+          type="button"
+          className="m-article-row"
+          onClick={() => onOpen(item, item.title)}
+        >
+          <span className="m-article-index">{i + 1}</span>
+          <span className="m-article-titles">
+            <span className="m-article-title">{item.title}</span>
+            {item.titleTranslate && (
+              <span className="m-article-title-tr">{item.titleTranslate}</span>
+            )}
+          </span>
+        </button>
+      ))}
+    </div>
+  )
+}
+
+// 把原文/译文按行拆开，译文行与原文行一一对应（保留空行占位）。
+function articleLines(text: string): string[] {
+  return text.split('\n').map((line) => line.trim())
+}
+
+// 新概念文章阅读页：原文/译文对照、整篇音频、逐句朗读、点词加入生词本、阅读进度。
+function ArticleStudyView({ article }: { article: ArticleItem }) {
+  const openLookup = useWordLookup()
+  const [detail, setDetail] = useState<ArticleDetail | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const [addedWords, setAddedWords] = useState<Set<string>>(new Set())
+  const [completed, setCompleted] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const audioRef = useRef<HTMLAudioElement>(null)
+
+  useEffect(() => {
+    let cancelled = false
+    Promise.all([api.articleDetail(article.id), api.articleProgress(article.id)])
+      .then(([d, progress]) => {
+        if (!cancelled) {
+          setDetail(d)
+          setCompleted(progress?.completed ?? false)
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) setError(err instanceof Error ? err.message : '加载失败')
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false)
+      })
+    return () => {
+      cancelled = true
+      stopSpeaking()
+    }
+  }, [article.id])
+
+  // 阅读进度：离开或点击"标记读完"时保存位置（此处以是否读完为主）。
+  const markDone = async () => {
+    if (saving) return
+    setSaving(true)
+    try {
+      await api.articleSaveProgress(article.id, 0, true)
+      setCompleted(true)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '保存失败')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  if (loading) return <p className="m-hint">正在加载文章…</p>
+  if (error) return <p className="m-error">{error}</p>
+  if (!detail) return <p className="m-error">文章加载失败</p>
+
+  const originals = articleLines(detail.text)
+  const translations = articleLines(detail.textTranslate)
+  const audioURL = articleAudioURL(detail.audioSrc)
+
+  return (
+    <div className="m-article-read">
+      <div className="m-article-read-head">
+        <div className="m-article-read-titles">
+          <h2 className="m-article-read-title">{detail.title}</h2>
+          {detail.titleTranslate && (
+            <p className="m-article-read-title-tr">{detail.titleTranslate}</p>
+          )}
+        </div>
+        {audioURL && (
+          <button
+            type="button"
+            className="m-speak"
+            aria-label="播放课文音频"
+            onClick={() => audioRef.current?.play()}
+          >
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor">
+              <path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02z" />
+            </svg>
+          </button>
+        )}
+      </div>
+      {audioURL && <audio ref={audioRef} src={audioURL} preload="none" />}
+
+      <div className="m-article-lines">
+        {originals.map((line, i) => {
+          if (!line) return null
+          const translation = translations[i] || ''
+          const words = line.split(/(\s+)/)
+          return (
+            <div key={i} className="m-article-line">
+              <div className="m-article-line-en">
+                {words.map((w, j) => {
+                  if (!w.trim()) return <span key={j}>{w}</span>
+                  const clean = w.replace(/[^a-zA-Z\-']/g, '')
+                  if (clean.length < 2) return <span key={j}>{w}</span>
+                  const onSaved = (saved: string) =>
+                    setAddedWords((prev) => new Set(prev).add(saved.toLowerCase()))
+                  return (
+                    <span
+                      key={j}
+                      className={`m-article-word${
+                        addedWords.has(clean.toLowerCase()) ? ' m-article-word--added' : ''
+                      }`}
+                      {...lookupWordProps(() => openLookup(clean, line, onSaved))}
+                    >
+                      {w}
+                    </span>
+                  )
+                })}
+                <button
+                  type="button"
+                  className="m-speak m-article-line-speak"
+                  aria-label="朗读本句"
+                  onClick={() => void speak(line, `article-${article.id}-line-${i}`)}
+                >
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
+                    <path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02z" />
+                  </svg>
+                </button>
+              </div>
+              {translation && <div className="m-article-line-zh">{translation}</div>}
+            </div>
+          )
+        })}
+      </div>
+
+      <p className="m-hint m-article-lookup-hint">长按或点击单词查词、收藏</p>
+
+      <button
+        type="button"
+        className="m-article-done"
+        disabled={saving || completed}
+        onClick={() => void markDone()}
+      >
+        {saving ? '保存中…' : completed ? '✓ 已读完' : '标记读完'}
+      </button>
+    </div>
+  )
+}
+
 // historyInputOf 按桌面端的 historyKey 约定生成历史标识，保证手机与桌面共用同一进度。
 function historyInputOf(episode: FeedEpisode): PlaybackInput {
   const base = {
@@ -1324,6 +2216,8 @@ function EpisodePlayer({
   // B站节目先解析 cid 再写历史，保证 key 与桌面端 bili:<bvid>:<cid> 一致，
   // 否则多 P 视频会静默播 P1，且两端续播进度无法互通。
   const [biliCid, setBiliCid] = useState(episode.biliCid ?? 0)
+  const [biliParts, setBiliParts] = useState<BiliPart[]>([])
+  const [partsOpen, setPartsOpen] = useState(false)
   const [cidReady, setCidReady] = useState(!biliBVID || (episode.biliCid ?? 0) > 0)
   const [source, setSource] = useState<{
     kind: 'audio' | 'video' | 'iframe'
@@ -1373,19 +2267,22 @@ function EpisodePlayer({
       }
       if (biliBVID) {
         let cid = episode.biliCid ?? 0
-        if (cid <= 0) {
-          try {
-            const info = await api.biliInfo(biliBVID)
-            if (info.ok && info.cid > 0) cid = info.cid
-          } catch {
-            // 分 P 信息拿不到时仍可播放默认 P1；历史 key 会退化为 bili:<bvid>。
-          }
+        let parts: BiliPart[] = []
+        try {
+          const info = await api.biliInfo(biliBVID)
+          parts = info.ok ? info.parts || [] : []
+          if (!cancelled) setBiliParts(parts)
+          // 历史里已记录分 P 时沿用该 cid，否则用接口返回的默认 P。
+          if (cid <= 0 && info.ok && info.cid > 0) cid = info.cid
+        } catch {
+          // 分 P 信息拿不到时仍可播放默认 P1；历史 key 会退化为 bili:<bvid>。
         }
+        const page = parts.find((p) => p.cid === cid)?.page ?? 1
         if (!cancelled) {
           setBiliCid(cid)
           setCidReady(true)
         }
-        return { kind: 'iframe' as const, url: bilibiliEmbedURL(biliBVID, cid) }
+        return { kind: 'iframe' as const, url: bilibiliEmbedURL(biliBVID, cid, page) }
       }
       throw new Error('该节目没有可播放的媒体地址')
     }
@@ -1406,12 +2303,25 @@ function EpisodePlayer({
 
   const playError = () => setError('媒体加载失败，请确认桌面服务正在运行且节目源有效')
 
+  // 切换分 P：换 iframe 的 cid+page 重载播放器，biliCid 变化后 historyInput
+  // 会生成新的 bili:<bvid>:<cid> key，进度按 P 隔离，与桌面端一致。
+  const selectBiliPart = (part: BiliPart) => {
+    setPartsOpen(false)
+    if (!biliBVID || part.cid === biliCid) return
+    setBiliCid(part.cid)
+    setSource({
+      kind: 'iframe',
+      url: bilibiliEmbedURL(biliBVID, part.cid, part.page),
+    })
+  }
+
   return (
     <div>
       {loading && <p className="m-hint">正在获取播放地址…</p>}
       {error && <p className="m-error">{error}</p>}
       {source?.kind === 'iframe' ? (
         <iframe
+          key={source.url}
           className="m-video-frame"
           src={source.url}
           title={episode.title || '视频播放器'}
@@ -1440,6 +2350,51 @@ function EpisodePlayer({
           <MediaControls mediaRef={mediaRef} />
         </>
       ) : null}
+      {biliBVID && biliParts.length > 1 && (
+        <>
+          <button type="button" className="m-bili-parts-trigger" onClick={() => setPartsOpen(true)}>
+            <span>
+              选集 · P{biliParts.find((p) => p.cid === biliCid)?.page ?? 1}/{biliParts.length}
+            </span>
+            <ChevronRight size={16} />
+          </button>
+          {partsOpen && (
+            <div
+              className="m-bili-sheet"
+              onClick={() => setPartsOpen(false)}
+              onTouchStart={(e) => e.stopPropagation()}
+              onTouchEnd={(e) => e.stopPropagation()}
+            >
+              <div className="m-bili-sheet-panel" onClick={(e) => e.stopPropagation()}>
+                <div className="m-bili-sheet-head">
+                  <span>选集（共 {biliParts.length} P）</span>
+                  <button type="button" onClick={() => setPartsOpen(false)}>
+                    关闭
+                  </button>
+                </div>
+                <div className="m-bili-sheet-grid">
+                  {biliParts.map((part) => (
+                    <button
+                      key={part.cid}
+                      type="button"
+                      className={`m-bili-sheet-part${
+                        part.cid === biliCid ? ' m-bili-sheet-part--active' : ''
+                      }`}
+                      aria-pressed={part.cid === biliCid}
+                      onClick={() => selectBiliPart(part)}
+                    >
+                      <span className="m-bili-sheet-part-index">P{part.page}</span>
+                      <span className="m-bili-sheet-part-name">
+                        {part.title || `P${part.page}`}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+        </>
+      )}
       {episode.description && <p className="m-feed-desc">{episode.description}</p>}
     </div>
   )
@@ -1648,8 +2603,17 @@ export default function App() {
   const [layer, setLayer] = useState<Layer | null>(null)
   const [minimized, setMinimized] = useState(false)
   const [mediaPlaying, setMediaPlaying] = useState(false)
+  const [lookup, setLookup] = useState<{
+    word: string
+    sentence: string
+    onSaved?: (word: string) => void
+  } | null>(null)
   const mediaRef = useRef<HTMLMediaElement | null>(null)
   const touchStart = useRef<{ x: number; y: number } | null>(null)
+
+  const openLookup = useCallback<LookupHandler>((word, sentence, onSaved) => {
+    setLookup({ word, sentence, onSaved })
+  }, [])
 
   const onMediaRef = useCallback((el: HTMLMediaElement | null) => {
     mediaRef.current = el
@@ -1671,6 +2635,16 @@ export default function App() {
     if (!layer) return
     if (layer.kind === 'player' || layer.kind === 'episode') {
       setMinimized(true)
+      return
+    }
+    // 背诵页返回词书列表；列表再返回生词页。
+    if (layer.kind === 'dictRecite') {
+      setLayer({ kind: 'dictBooks', title: '分级词书' })
+      return
+    }
+    // 文章阅读页返回文章列表；列表再返回生词页。
+    if (layer.kind === 'articleRead') {
+      setLayer({ kind: 'articleList', title: '新概念文章' })
       return
     }
     setLayer(null)
@@ -1755,152 +2729,182 @@ export default function App() {
   const page = pageMeta[tab]
 
   return (
-    <div
-      className="m-app"
-      data-push={layer ? 'true' : 'false'}
-      data-minimized={minimized ? 'true' : 'false'}
-    >
-      <div className="m-pages">
-        <div className="m-page">
-          <div className="m-page-head">
-            <div>
-              <h1 className="m-page-title">{page.title}</h1>
-              <p className="m-page-sub">{page.subtitle}</p>
-            </div>
-            <button className="m-page-action" onClick={logoutUser}>
-              退出
-            </button>
-          </div>
-
-          {/* 生词页需要固定工具栏、只让列表滚动，其余页面沿用整页滚动 */}
-          <div className="m-page-body" data-split={tab === 'words' ? 'true' : undefined}>
-            {tab === 'library' ? (
-              <LibraryView
-                onPlay={(file) => openLayer({ kind: 'player', file, title: file.name })}
-                onRead={(file) => openLayer({ kind: 'read', file, title: '阅读' })}
-              />
-            ) : tab === 'words' ? (
-              <WordsView />
-            ) : tab === 'history' ? (
-              <HistoryView onPlay={playFromHistory} />
-            ) : (
-              <FeedsView
-                onSelectFeed={(feed) =>
-                  openLayer({ kind: 'episodeList', feed, title: feed.title || '节目列表' })
-                }
-              />
-            )}
-          </div>
-        </div>
-
-        {layer && (
-          <div
-            className="m-push"
-            data-minimized={minimized ? 'true' : 'false'}
-            onTouchStart={onTouchStart}
-            onTouchEnd={onTouchEnd}
-          >
-            <div className="m-navbar">
-              <button className="m-navbar-back" onClick={handleBack}>
-                <ChevronLeft size={20} strokeWidth={2} />
-                返回
+    <WordLookupContext.Provider value={openLookup}>
+      <div
+        className="m-app"
+        data-push={layer ? 'true' : 'false'}
+        data-minimized={minimized ? 'true' : 'false'}
+      >
+        <div className="m-pages">
+          <div className="m-page">
+            <div className="m-page-head">
+              <div>
+                <h1 className="m-page-title">{page.title}</h1>
+                <p className="m-page-sub">{page.subtitle}</p>
+              </div>
+              <button className="m-page-action" onClick={logoutUser}>
+                退出
               </button>
-              <span className="m-navbar-title">{layer.title}</span>
-              <span className="m-navbar-action" />
             </div>
 
-            <div
-              className="m-push-body"
-              data-fill={layer.kind === 'read' && layer.file.type === 'pdf' ? 'true' : undefined}
-            >
-              {layer.kind === 'player' ? (
-                <Player key={layer.file.path} file={layer.file} onMediaRef={onMediaRef} />
-              ) : layer.kind === 'read' ? (
-                <ReadView key={layer.file.path} file={layer.file} />
-              ) : layer.kind === 'episode' ? (
-                <EpisodePlayer
-                  key={`${layer.episode.id}:${layer.episode.biliCid ?? 0}`}
-                  episode={layer.episode}
-                  onMediaRef={onMediaRef}
+            {/* 生词页需要固定工具栏、只让列表滚动，其余页面沿用整页滚动 */}
+            <div className="m-page-body" data-split={tab === 'words' ? 'true' : undefined}>
+              {tab === 'library' ? (
+                <LibraryView
+                  onPlay={(file) => openLayer({ kind: 'player', file, title: file.name })}
+                  onRead={(file) => openLayer({ kind: 'read', file, title: '阅读' })}
                 />
+              ) : tab === 'words' ? (
+                <WordsView
+                  onOpenDict={() => openLayer({ kind: 'dictBooks', title: '分级词书' })}
+                  onOpenArticles={() => openLayer({ kind: 'articleList', title: '新概念文章' })}
+                />
+              ) : tab === 'history' ? (
+                <HistoryView onPlay={playFromHistory} />
               ) : (
-                <EpisodeList
-                  key={layer.feed.id}
-                  feed={layer.feed}
-                  onPlay={(episode) =>
-                    openLayer({ kind: 'episode', episode, title: episode.title || '正在播放' })
+                <FeedsView
+                  onSelectFeed={(feed) =>
+                    openLayer({ kind: 'episodeList', feed, title: feed.title || '节目列表' })
                   }
                 />
               )}
             </div>
-
-            {isMediaLayer && (
-              <div
-                className="m-mini"
-                role="button"
-                tabIndex={0}
-                aria-label="展开播放器"
-                onClick={() => setMinimized(false)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault()
-                    setMinimized(false)
-                  }
-                }}
-              >
-                <button
-                  className="m-mini-play"
-                  aria-label={mediaPlaying ? '暂停' : '播放'}
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    togglePlay()
-                  }}
-                >
-                  {mediaPlaying ? (
-                    <Pause size={18} fill="currentColor" />
-                  ) : (
-                    <Play size={18} fill="currentColor" />
-                  )}
-                </button>
-                <div className="m-mini-info">
-                  <p className="m-mini-title">{layer.title}</p>
-                  <p className="m-mini-meta">点按展开播放器</p>
-                </div>
-                <button
-                  className="m-mini-close"
-                  aria-label="关闭播放器"
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    closeLayer()
-                  }}
-                >
-                  <X size={18} />
-                </button>
-              </div>
-            )}
           </div>
-        )}
-      </div>
 
-      <nav className="m-tabbar">
-        {tabItems.map(({ key, label, icon: Icon }) => (
-          <button
-            key={key}
-            className="m-tabbar-item"
-            data-active={tab === key}
-            onClick={() => {
-              setLayer(null)
-              setMinimized(false)
-              setTab(key)
-            }}
-          >
-            <span className="m-tabbar-icon">
-              <Icon size={22} strokeWidth={tab === key ? 2.2 : 1.8} />
-            </span>
-            {label}
-          </button>
-        ))}
-      </nav>
-    </div>
+          {layer && (
+            <div
+              className="m-push"
+              data-minimized={minimized ? 'true' : 'false'}
+              onTouchStart={onTouchStart}
+              onTouchEnd={onTouchEnd}
+            >
+              <div className="m-navbar">
+                <button className="m-navbar-back" onClick={handleBack}>
+                  <ChevronLeft size={20} strokeWidth={2} />
+                  返回
+                </button>
+                <span className="m-navbar-title">{layer.title}</span>
+                <span className="m-navbar-action" />
+              </div>
+
+              <div
+                className="m-push-body"
+                data-fill={layer.kind === 'read' && layer.file.type === 'pdf' ? 'true' : undefined}
+              >
+                {layer.kind === 'player' ? (
+                  <Player key={layer.file.path} file={layer.file} onMediaRef={onMediaRef} />
+                ) : layer.kind === 'read' ? (
+                  <ReadView key={layer.file.path} file={layer.file} />
+                ) : layer.kind === 'episode' ? (
+                  <EpisodePlayer
+                    key={`${layer.episode.id}:${layer.episode.biliCid ?? 0}`}
+                    episode={layer.episode}
+                    onMediaRef={onMediaRef}
+                  />
+                ) : layer.kind === 'dictBooks' ? (
+                  <DictBooksView
+                    onOpen={(book) =>
+                      openLayer({ kind: 'dictRecite', book, title: dictLabel(book.tag) })
+                    }
+                  />
+                ) : layer.kind === 'dictRecite' ? (
+                  <DictReciteView key={layer.book.tag} book={layer.book} />
+                ) : layer.kind === 'articleList' ? (
+                  <ArticleListView
+                    onOpen={(item, title) =>
+                      openLayer({ kind: 'articleRead', article: item, title })
+                    }
+                  />
+                ) : layer.kind === 'articleRead' ? (
+                  <ArticleStudyView key={layer.article.id} article={layer.article} />
+                ) : (
+                  <EpisodeList
+                    key={layer.feed.id}
+                    feed={layer.feed}
+                    onPlay={(episode) =>
+                      openLayer({ kind: 'episode', episode, title: episode.title || '正在播放' })
+                    }
+                  />
+                )}
+              </div>
+
+              {isMediaLayer && (
+                <div
+                  className="m-mini"
+                  role="button"
+                  tabIndex={0}
+                  aria-label="展开播放器"
+                  onClick={() => setMinimized(false)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault()
+                      setMinimized(false)
+                    }
+                  }}
+                >
+                  <button
+                    className="m-mini-play"
+                    aria-label={mediaPlaying ? '暂停' : '播放'}
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      togglePlay()
+                    }}
+                  >
+                    {mediaPlaying ? (
+                      <Pause size={18} fill="currentColor" />
+                    ) : (
+                      <Play size={18} fill="currentColor" />
+                    )}
+                  </button>
+                  <div className="m-mini-info">
+                    <p className="m-mini-title">{layer.title}</p>
+                    <p className="m-mini-meta">点按展开播放器</p>
+                  </div>
+                  <button
+                    className="m-mini-close"
+                    aria-label="关闭播放器"
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      closeLayer()
+                    }}
+                  >
+                    <X size={18} />
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        <nav className="m-tabbar">
+          {tabItems.map(({ key, label, icon: Icon }) => (
+            <button
+              key={key}
+              className="m-tabbar-item"
+              data-active={tab === key}
+              onClick={() => {
+                setLayer(null)
+                setMinimized(false)
+                setTab(key)
+              }}
+            >
+              <span className="m-tabbar-icon">
+                <Icon size={22} strokeWidth={tab === key ? 2.2 : 1.8} />
+              </span>
+              {label}
+            </button>
+          ))}
+        </nav>
+      </div>
+      {lookup && (
+        <WordLookupSheet
+          key={`${lookup.word}:${lookup.sentence}`}
+          word={lookup.word}
+          sentence={lookup.sentence}
+          onSaved={lookup.onSaved}
+          onClose={() => setLookup(null)}
+        />
+      )}
+    </WordLookupContext.Provider>
   )
 }
