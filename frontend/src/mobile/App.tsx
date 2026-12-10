@@ -1717,6 +1717,29 @@ function formatDuration(seconds: number): string {
   return formatTime(seconds)
 }
 
+// 订阅源本身没有平台字段，按 URL 区分 B站 / YouTube / 普通 RSS。
+type FeedPlatform = 'bilibili' | 'youtube' | 'podcast'
+const FEED_PLATFORM_LABELS: Record<FeedPlatform, string> = {
+  bilibili: 'B站',
+  youtube: 'YouTube',
+  podcast: '播客',
+}
+function feedPlatform(url: string): FeedPlatform {
+  const lower = url.toLowerCase()
+  if (lower.includes('bilibili.com') || lower.includes('b23.tv') || lower.includes('/bilibili/'))
+    return 'bilibili'
+  if (lower.includes('youtube.com') || lower.includes('youtu.be')) return 'youtube'
+  return 'podcast'
+}
+function PlatformBadge({ url }: { url: string }) {
+  const platform = feedPlatform(url)
+  return (
+    <span className="m-platform" data-platform={platform}>
+      {FEED_PLATFORM_LABELS[platform]}
+    </span>
+  )
+}
+
 const DICT_LABELS: Record<string, string> = {
   zk: '中考',
   gk: '高考',
@@ -2522,6 +2545,7 @@ function EpisodeList({ feed, onPlay }: { feed: Feed; onPlay: (episode: FeedEpiso
               <div className="m-media-info">
                 <div className="m-media-title">{ep.title || '未命名节目'}</div>
                 <div className="m-meta">
+                  <PlatformBadge url={ep.link || feed.url} />
                   {ep.publishedAt?.slice(0, 10) || '日期未知'}
                   {formatDuration(ep.duration) ? ` · ${formatDuration(ep.duration)}` : ''}
                   {ep.audioUrl ? ' · 音频' : ''}
@@ -2573,40 +2597,68 @@ function FeedsView({ onSelectFeed }: { onSelectFeed: (feed: Feed) => void }) {
     }
   }, [])
 
+  const groups = useMemo(() => {
+    const result: Record<FeedPlatform, Feed[]> = {
+      bilibili: [],
+      youtube: [],
+      podcast: [],
+    }
+    for (const feed of feeds) result[feedPlatform(feed.url)].push(feed)
+    return result
+  }, [feeds])
+
   if (loading) return <LoadingCards />
   if (error) return <p className="m-error">{error}</p>
   if (feeds.length === 0) return <p className="m-hint">暂无订阅源，请先在桌面端「播客」页订阅。</p>
 
+  const renderFeed = (feed: Feed) => (
+    <button className="m-card m-feed-item" key={feed.id} onClick={() => onSelectFeed(feed)}>
+      {feed.image ? (
+        <img
+          className="m-feed-avatar"
+          src={feedImageURL(feed.image)}
+          alt=""
+          loading="lazy"
+          onError={(e) => {
+            ;(e.currentTarget as HTMLImageElement).style.visibility = 'hidden'
+          }}
+        />
+      ) : (
+        <span className="m-media-icon">
+          <Rss size={22} />
+        </span>
+      )}
+      <span className="m-media-info">
+        <span className="m-media-title">{feed.title || feed.url}</span>
+        <span className="m-meta">
+          <PlatformBadge url={feed.url} />
+          {feed.episodeCount} 期{feed.lastError ? ' · 上次更新失败' : ''}
+        </span>
+        {feed.description && <span className="m-feed-desc">{feed.description}</span>}
+      </span>
+      <ChevronRight className="m-chevron" size={20} />
+    </button>
+  )
+
   return (
     <div>
       <p className="m-section-label">订阅源 {feeds.length} 个</p>
-      {feeds.map((feed) => (
-        <button className="m-card m-feed-item" key={feed.id} onClick={() => onSelectFeed(feed)}>
-          {feed.image ? (
-            <img
-              className="m-feed-avatar"
-              src={feedImageURL(feed.image)}
-              alt=""
-              loading="lazy"
-              onError={(e) => {
-                ;(e.currentTarget as HTMLImageElement).style.visibility = 'hidden'
-              }}
-            />
-          ) : (
-            <span className="m-media-icon">
-              <Rss size={22} />
-            </span>
-          )}
-          <span className="m-media-info">
-            <span className="m-media-title">{feed.title || feed.url}</span>
-            <span className="m-meta">
-              {feed.episodeCount} 期{feed.lastError ? ' · 上次更新失败' : ''}
-            </span>
-            {feed.description && <span className="m-feed-desc">{feed.description}</span>}
-          </span>
-          <ChevronRight className="m-chevron" size={20} />
-        </button>
-      ))}
+      {(
+        [
+          ['bilibili', 'B站'],
+          ['youtube', 'YouTube'],
+          ['podcast', '播客 / RSS'],
+        ] as const
+      ).map(([key, label]) =>
+        groups[key].length ? (
+          <div key={key}>
+            <p className="m-section-label m-section-label--group">
+              {label} · {groups[key].length}
+            </p>
+            {groups[key].map(renderFeed)}
+          </div>
+        ) : null,
+      )}
     </div>
   )
 }

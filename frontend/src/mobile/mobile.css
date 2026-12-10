@@ -500,6 +500,43 @@ button {
   color: var(--m-text-2);
 }
 
+.m-section-label--group {
+  margin-top: 18px;
+  padding-top: 12px;
+  border-top: 1px solid var(--m-border);
+}
+
+.m-platform {
+  display: inline-flex;
+  align-items: center;
+  margin-right: 6px;
+  padding: 1px 6px;
+  border: 1px solid var(--m-border);
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--m-text-2);
+  vertical-align: 1px;
+}
+
+.m-platform[data-platform='bilibili'] {
+  border-color: rgba(251, 114, 153, 0.4);
+  background: rgba(251, 114, 153, 0.1);
+  color: #fb7299;
+}
+
+.m-platform[data-platform='youtube'] {
+  border-color: rgba(255, 79, 79, 0.4);
+  background: rgba(255, 79, 79, 0.1);
+  color: #ff4f4f;
+}
+
+.m-platform[data-platform='podcast'] {
+  border-color: rgba(59, 111, 212, 0.35);
+  background: var(--m-accent-soft);
+  color: var(--m-accent);
+}
+
 .m-row {
   display: flex;
   align-items: center;
