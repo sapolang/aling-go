@@ -23,8 +23,8 @@ export interface ReadResult {
 }
 
 export interface SubtitleItem {
-  start: number
-  end: number
+  startTime: number
+  endTime: number
   text: string
 }
 
@@ -42,6 +42,16 @@ export interface Word {
   repetitions?: number
   efactor?: number
   interval?: number
+}
+
+// 词典词条：与桌面端 WordHoverCard / DictEntry 一致，长按查词卡片用。
+export interface DictEntry {
+  word: string
+  phonetic: string
+  translation: string
+  definition: string
+  pos: string
+  tag: string
 }
 
 export interface TTSResult {
@@ -79,10 +89,68 @@ export interface FeedEpisode {
   biliCid?: number
 }
 
+// 分级词书：与桌面端 dict.DictTag/DictWord 字段一致。
+export interface DictBook {
+  tag: string
+  count: number
+}
+
+export interface DictEntry {
+  word: string
+  phonetic: string
+  translation: string
+  definition: string
+  pos: string
+  tag: string
+}
+
+// 新概念文章：分类（新概念一～四册）与文章列表/详情。
+export interface ArticleCategory {
+  id: number
+  enName: string
+  name: string
+  description: string
+  cover: string
+  length: number
+}
+
+export interface ArticleItem {
+  id: number
+  title: string
+  titleTranslate: string
+  audioSrc: string
+  indexOrder: number
+}
+
+export interface ArticleDetail extends ArticleItem {
+  categoryEnName: string
+  text: string
+  textTranslate: string
+  lrcPosition: string
+  questionJson: string
+}
+
+export interface ArticleReadProgress {
+  articleId: number
+  mode: string
+  position: number
+  completed: boolean
+  bestAccuracy: number
+  bestWpm: number
+  updatedAt: string
+}
+
+export interface BiliPart {
+  cid: number
+  page: number
+  title: string
+  duration: number
+}
+
 export interface BiliVideoInfo {
   ok: boolean
   cid: number
-  parts: { cid: number; page: number; title: string; duration: number }[]
+  parts: BiliPart[]
   title?: string
   cover?: string
   error?: string
@@ -205,6 +273,18 @@ export function thumbnailURL(path: string): string {
   return `${location.origin}/thumb?path=${encodeURIComponent(path)}`
 }
 
+// 新概念文章音频在公网 CDN 上，手机可直接播放，不经过桌面端代理。
+const ARTICLE_CDN_BASE = 'https://files.typewords.cc'
+export function articleAudioURL(audioSrc: string): string {
+  if (!audioSrc) return ''
+  // 音频文件名含中文、空格和 &（如 001&002－Excuse_Me.mp3），逐段编码但保留路径斜杠。
+  const path = audioSrc
+    .split('/')
+    .map((seg) => encodeURIComponent(seg))
+    .join('/')
+  return `${ARTICLE_CDN_BASE}${path}`
+}
+
 // 封面由桌面端代拉：浏览器直连图床会带局域网 Referer，B站图床返回 403。
 export function feedImageURL(url: string): string {
   return `${location.origin}/api/feed-image?url=${encodeURIComponent(url)}`
@@ -224,10 +304,11 @@ export function youtubeEmbedURL(videoId: string): string {
 
 // B站也用官方 iframe 播放器：视频由 B站 CDN 直接送到手机，不经过桌面代理或 tunnel。
 // cid 由 /api/bili-info 解析（或来自历史记录的分 P），没有时 player.html 会按 page=1 播放。
-export function bilibiliEmbedURL(bvid: string, cid = 0): string {
+// page 与 cid 一起传，切换分 P 时 iframe 才能定位到正确的分 P。
+export function bilibiliEmbedURL(bvid: string, cid = 0, page = 1): string {
   const params = new URLSearchParams({
     bvid,
-    page: '1',
+    page: String(page > 0 ? page : 1),
     high_quality: '1',
     danmaku: '0',
   })
@@ -239,9 +320,67 @@ export const api = {
   library: () => request<{ files: LibraryFile[]; folders: unknown[] }>('/api/library'),
   subtitles: (path: string) =>
     request<SubtitleItem[]>(`/api/subtitles?path=${encodeURIComponent(path)}`),
+  transcribe: (path: string) =>
+    request<{ accepted: boolean; alreadyRunning?: boolean }>(
+      `/api/transcribe?path=${encodeURIComponent(path)}`,
+      { method: 'POST' },
+    ),
+  transcribeStatus: (path: string) =>
+    request<{ status: 'idle' | 'running' | 'done' | 'failed'; error?: string; count?: number }>(
+      `/api/transcribe/status?path=${encodeURIComponent(path)}`,
+    ),
   read: (path: string) => request<ReadResult>(`/api/read?path=${encodeURIComponent(path)}`),
   words: () => request<Word[]>('/api/words'),
   review: () => request<Word[]>('/api/review'),
+  articleCategories: () => request<ArticleCategory[]>('/api/articles/categories'),
+  articleList: (category: string) =>
+    request<ArticleItem[]>(`/api/articles?category=${encodeURIComponent(category)}`),
+  articleDetail: (id: number) => request<ArticleDetail>(`/api/article?id=${id}`),
+  articleProgress: (id: number) => request<ArticleReadProgress>(`/api/article/progress?id=${id}`),
+  articleSaveProgress: (id: number, position: number, completed: boolean) =>
+    request<{ ok: boolean }>(`/api/article/progress?id=${id}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ position, completed }),
+    }),
+  addWords: (
+    words: {
+      word: string
+      definition: string
+      phonetic?: string
+      example?: string
+      tags?: string
+      level?: number
+      next_review?: string
+      repetitions?: number
+      efactor?: number
+      interval?: number
+    }[],
+  ) =>
+    request<{ added: number }>('/api/words/add', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ words }),
+    }),
+  dictLookup: (word: string) =>
+    request<DictEntry | null>(`/api/dict/lookup?word=${encodeURIComponent(word)}`),
+  dictBooks: () => request<DictBook[]>('/api/dict/tags'),
+  dictWords: (tag: string) =>
+    request<DictEntry[]>(`/api/dict/words?tag=${encodeURIComponent(tag)}`),
+  dictProgress: (tag: string) =>
+    request<{ index: number }>(`/api/dict/progress?tag=${encodeURIComponent(tag)}`),
+  dictSaveProgress: (tag: string, index: number) =>
+    request<{ ok: boolean }>('/api/dict/progress', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tag, index }),
+    }),
+  dictAdd: (words: DictEntry[]) =>
+    request<{ added: number; skipped: number }>('/api/dict/add', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ words }),
+    }),
   tts: (text: string) => request<TTSResult>(`/api/tts?text=${encodeURIComponent(text)}`),
   history: (limit = 50) => request<HistoryEntry[]>(`/api/history?limit=${limit}`),
   historyEntry: (key: string) => request<HistoryEntry>(`/api/history/${encodeURIComponent(key)}`),

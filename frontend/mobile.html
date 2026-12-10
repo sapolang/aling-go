@@ -3,10 +3,21 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <meta name="theme-color" content="#1b2636" />
+    <meta name="theme-color" content="#f7fbf9" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0e1714" media="(prefers-color-scheme: dark)" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="语练" />
+    <script>
+      // 浅色主题下状态栏需要深色文字，否则白字压在薄荷白背景上不可读。
+      if (!window.matchMedia('(prefers-color-scheme: dark)').matches) {
+        document
+          .querySelector('meta[name="apple-mobile-web-app-status-bar-style"]')
+          ?.setAttribute('content', 'default')
+      }
+    </script>
+    <!-- manifest 里刻意没有 orientation：Android 会把 "any" 映射成 FULL_SENSOR，
+         让 PWA 无视系统旋转锁定；缺省才会跟随系统方向设置。 -->
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="apple-touch-icon" href="/icons/icon-192.png" />
     <title>语练 · 手机</title>

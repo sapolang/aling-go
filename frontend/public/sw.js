@@ -1,5 +1,5 @@
-// 手机 PWA Service Worker：缓存应用外壳，媒体流与认证不拦截。
-const CACHE = 'aling-mobile-v3'
+// 手机 PWA Service Worker：缓存应用外壳与接口数据，媒体流与认证不拦截。
+const CACHE = 'aling-mobile-v6'
 const NETWORK_TIMEOUT = 2000
 const SHELL = [
   '/',
@@ -13,25 +13,25 @@ const SHELL = [
 function cacheFirst(request) {
   return caches.match(request).then((cached) => {
     if (cached) return cached
-    return fetch(request).then((resp) => {
+    return fetch(request).then(async (resp) => {
       if (resp.ok) {
-        const copy = resp.clone()
-        caches.open(CACHE).then((cache) => cache.put(request, copy))
+        const cache = await caches.open(CACHE)
+        await cache.put(request, resp.clone())
       }
       return resp
     })
   })
 }
 
-// network-first 加超时竞速：网络快时拿最新，慢或卡住时到点就用缓存，避免白屏干等。
+// HTML 外壳 network-first 加超时竞速：网络快时拿最新，慢或卡住时到点就用缓存，避免白屏干等。
 // 后台 fetch 仍会继续，成功时顺手更新缓存，下次打开就是新版。
 function networkFirst(request, timeout = NETWORK_TIMEOUT) {
   const cached = caches.match(request)
   const network = fetch(request)
-    .then((resp) => {
+    .then(async (resp) => {
       if (resp.ok) {
-        const copy = resp.clone()
-        caches.open(CACHE).then((cache) => cache.put(request, copy))
+        const cache = await caches.open(CACHE)
+        await cache.put(request, resp.clone())
       }
       return resp
     })
@@ -51,6 +51,23 @@ function networkFirst(request, timeout = NETWORK_TIMEOUT) {
       resolve(resp || cached || Response.error())
     })
   })
+}
+
+// GET 接口：有缓存立刻返回，页面不用等接口；后台再刷新缓存给下次用。
+// 注意用 event.waitUntil 保活，否则 respondWith 提前 resolve 后后台 fetch 可能被中断。
+function staleWhileRevalidate(event) {
+  const cached = caches.match(event.request)
+  const update = fetch(event.request)
+    .then(async (resp) => {
+      if (resp.ok) {
+        const cache = await caches.open(CACHE)
+        await cache.put(event.request, resp.clone())
+      }
+      return resp
+    })
+    .catch(() => undefined)
+  event.waitUntil(update)
+  return cached.then((resp) => resp || update.then((fresh) => fresh || Response.error()))
 }
 
 self.addEventListener('install', (event) => {
@@ -107,6 +124,12 @@ self.addEventListener('fetch', (event) => {
     return
   }
 
-  // HTML 外壳与 API 元数据：network-first，但最多等 2 秒，超时回退缓存。
+  // GET 接口：缓存优先 + 后台刷新，页面用缓存数据立刻渲染。
+  if (url.pathname.startsWith('/api/')) {
+    event.respondWith(staleWhileRevalidate(event))
+    return
+  }
+
+  // HTML 外壳：network-first，但最多等 2 秒，超时回退缓存。
   event.respondWith(networkFirst(event.request))
 })

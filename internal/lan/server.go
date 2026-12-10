@@ -144,9 +144,12 @@ func (s *Service) start() error {
 		return fmt.Errorf("获取局域网地址: %w", err)
 	}
 	addr := net.JoinHostPort(ip, strconv.Itoa(port))
-	listener, err := net.Listen("tcp", addr)
+	// 监听所有网卡（含回环地址），本机进程（如 cloudflared）才能通过 localhost 转发。
+	// addr 仍记录局域网地址，供设置页展示手机可访问的地址。
+	listenAddr := net.JoinHostPort("0.0.0.0", strconv.Itoa(port))
+	listener, err := net.Listen("tcp", listenAddr)
 	if err != nil {
-		return fmt.Errorf("监听 %s: %w", addr, err)
+		return fmt.Errorf("监听 %s: %w", listenAddr, err)
 	}
 
 	server := &http.Server{
@@ -221,7 +224,7 @@ func (s *Service) stop() {
 	}
 }
 
-// handler 组装 api 子包路由、媒体流与 go:embed 前端产物，网页阅读页可跳转原网页。
+// handler 组装 api 子包路由、媒体流与前端静态资源，网页阅读页可跳转原网页。
 func (s *Service) handler() http.Handler {
 	mux := http.NewServeMux()
 	s.apiSvc.Register(mux)
@@ -234,8 +237,21 @@ func (s *Service) handler() http.Handler {
 		mux.Handle(prefix, s.apiSvc.AuthMiddleware(media))
 	}
 
-	mux.HandleFunc("/", s.serveAsset)
+	mux.Handle("/", s.staticHandler())
 	return mux
+}
+
+// staticHandler 决定 PWA 静态资源来源：开发模式交给 Vite，其余情况读内嵌 dist。
+func (s *Service) staticHandler() http.Handler {
+	proxy, err := newDevProxy()
+	if err != nil {
+		s.logger.Error("lan dev proxy disabled", "error", err)
+	}
+	if proxy != nil {
+		s.logger.Info("lan service serving frontend from dev server, changes apply without rebuild")
+		return proxy
+	}
+	return http.HandlerFunc(s.serveAsset)
 }
 
 // serveAsset 从 embed 的 dist 提供 PWA 页面，不暴露桌面 SPA 的 index.html。

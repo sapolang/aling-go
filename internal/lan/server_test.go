@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -56,6 +57,56 @@ func TestServeAssetPWA(t *testing.T) {
 		if tc.wantType != "" && rec.Header().Get("Content-Type") != tc.wantType {
 			t.Fatalf("%s content-type = %q, want %q", tc.path, rec.Header().Get("Content-Type"), tc.wantType)
 		}
+	}
+}
+
+// 开发模式下静态资源应转发给 Vite，且根路径拿到的是手机版入口而非桌面 index.html。
+func TestDevProxyRoutesMobileEntry(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, r.URL.Path+"@"+r.Host)
+	}))
+	defer backend.Close()
+	devHost := strings.TrimPrefix(backend.URL, "http://")
+
+	t.Setenv(devServerEnv, backend.URL)
+	proxy, err := newDevProxy()
+	if err != nil {
+		t.Fatalf("newDevProxy: %v", err)
+	}
+	if proxy == nil {
+		t.Fatal("设置了开发服务器地址时应返回代理")
+	}
+
+	for _, path := range []string{"/", "/mobile.html", "/src/mobile/main.tsx", "/manifest.webmanifest"} {
+		want := path + "@" + devHost
+		if path == "/" {
+			want = "/mobile.html@" + devHost
+		}
+		rec := httptest.NewRecorder()
+		proxy.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusOK || rec.Body.String() != want {
+			t.Fatalf("%s => %d %q, want %q", path, rec.Code, rec.Body.String(), want)
+		}
+	}
+
+	rec := httptest.NewRecorder()
+	proxy.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/index.html", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("/index.html status = %d, want 404", rec.Code)
+	}
+}
+
+// 未处于开发模式时不应接管静态资源，仍读内嵌 dist。
+func TestStaticHandlerFallsBackToEmbedded(t *testing.T) {
+	t.Setenv(devServerEnv, "")
+	s := &Service{
+		assets: fstest.MapFS{"mobile.html": {Data: []byte("<html>mobile</html>")}},
+		logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+	rec := httptest.NewRecorder()
+	s.staticHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if rec.Code != http.StatusOK || rec.Body.String() != "<html>mobile</html>" {
+		t.Fatalf("status=%d body=%q", rec.Code, rec.Body.String())
 	}
 }
 
@@ -183,6 +234,18 @@ func TestHTTPModeEndToEnd(t *testing.T) {
 	}
 	if cookieSecure {
 		t.Fatal("HTTP 模式 Cookie 不应带 Secure")
+	}
+
+	// 回环地址必须可达：本机 cloudflared 通过 localhost 转发到此服务。
+	loopback := "http://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+	resp, err = http.Get(loopback + "/")
+	if err != nil {
+		t.Fatalf("回环地址访问失败: %v", err)
+	}
+	body, _ = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || string(body) != "<html>mobile</html>" {
+		t.Fatalf("回环地址 GET / status=%d body=%q", resp.StatusCode, body)
 	}
 }
 

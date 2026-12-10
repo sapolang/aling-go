@@ -1,10 +1,35 @@
 package content
 
+import "encoding/json"
+
 type SubtitleItem struct {
 	ID        int     `json:"id"`
 	StartTime float64 `json:"startTime"`
 	EndTime   float64 `json:"endTime"`
 	Text      string  `json:"text"`
+}
+
+// UnmarshalJSON 兼容早期字幕缓存使用的 start/end 字段名。
+// 当前序列化格式为 startTime/endTime，旧缓存缺这两个字段会反序列化成零值，
+// 导致时间戳全部变成 0。当新字段为零时，用旧字段名兜底。
+func (s *SubtitleItem) UnmarshalJSON(data []byte) error {
+	type plain SubtitleItem
+	var v struct {
+		plain
+		LegacyStart *float64 `json:"start"`
+		LegacyEnd   *float64 `json:"end"`
+	}
+	if err := json.Unmarshal(data, &v); err != nil {
+		return err
+	}
+	*s = SubtitleItem(v.plain)
+	if s.StartTime == 0 && v.LegacyStart != nil {
+		s.StartTime = *v.LegacyStart
+	}
+	if s.EndTime == 0 && v.LegacyEnd != nil {
+		s.EndTime = *v.LegacyEnd
+	}
+	return nil
 }
 
 type WhisperStatus struct {
