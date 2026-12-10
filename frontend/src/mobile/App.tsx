@@ -1725,10 +1725,34 @@ const FEED_PLATFORM_LABELS: Record<FeedPlatform, string> = {
   podcast: '播客',
 }
 function feedPlatform(url: string): FeedPlatform {
-  const lower = url.toLowerCase()
-  if (lower.includes('bilibili.com') || lower.includes('b23.tv') || lower.includes('/bilibili/'))
+  // 解析成 URL 后按 hostname/pathname 精确匹配，避免子串误判（如 evil.com/?x=bilibili.com）。
+  let parsed: URL
+  try {
+    parsed = new URL(url)
+  } catch {
+    try {
+      parsed = new URL('https://' + url)
+    } catch {
+      return 'podcast'
+    }
+  }
+  const host = parsed.hostname.toLowerCase()
+  const path = parsed.pathname.toLowerCase()
+  if (
+    host === 'bilibili.com' ||
+    host === 'b23.tv' ||
+    host.endsWith('.bilibili.com') ||
+    host.endsWith('.b23.tv') ||
+    path.startsWith('/bilibili/')
+  )
     return 'bilibili'
-  if (lower.includes('youtube.com') || lower.includes('youtu.be')) return 'youtube'
+  if (
+    host === 'youtube.com' ||
+    host === 'youtu.be' ||
+    host.endsWith('.youtube.com') ||
+    path.startsWith('/youtube/')
+  )
+    return 'youtube'
   return 'podcast'
 }
 function PlatformBadge({ url }: { url: string }) {
