@@ -3,6 +3,7 @@ import { BookOpen, ChevronLeft, FolderOpen, History, Pause, Play, Rss, X } from 
 import {
   api,
   clearStoredCode,
+  fetchAuthRequired,
   getStoredCode,
   logout,
   setUnauthorizedHandler,
@@ -64,7 +65,9 @@ const tabItems = [
 ]
 
 export default function App() {
-  const [authorized, setAuthorized] = useState(() => Boolean(getStoredCode()))
+  // 挂载时先探测服务端是否需要访问码，避免免认证时闪现访问码输入页。
+  const [checkingAuth, setCheckingAuth] = useState(true)
+  const [authorized, setAuthorized] = useState(false)
   const [tab, setTab] = useState<Tab>('library')
   const [layer, setLayer] = useState<Layer | null>(null)
   const [minimized, setMinimized] = useState(false)
@@ -181,11 +184,40 @@ export default function App() {
     return () => setUnauthorizedHandler(null)
   }, [])
 
+  // 启动探测：服务端访问码留空时直接进入；需要访问码时，本地有缓存码则
+  // 沿用已登录 Cookie（有效性由下面的 library 校验与 401 处理器兜底），
+  // 否则显示访问码输入页。探测失败按「需要访问码」保守处理。
+  useEffect(() => {
+    let cancelled = false
+    void fetchAuthRequired()
+      .then((required) => {
+        if (cancelled) return
+        setAuthorized(!required || Boolean(getStoredCode()))
+      })
+      .catch(() => {
+        if (!cancelled) setAuthorized(Boolean(getStoredCode()))
+      })
+      .finally(() => {
+        if (!cancelled) setCheckingAuth(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
   // 首次进入时用已存访问码验证 Cookie 是否仍有效；401 由上面的全局处理器统一退出。
   useEffect(() => {
     if (!authorized) return
     void api.library().catch(() => {})
   }, [authorized])
+
+  if (checkingAuth) {
+    return (
+      <div className="m-center">
+        <p className="m-subtitle">正在连接…</p>
+      </div>
+    )
+  }
 
   if (!authorized) {
     return <AuthGate onSuccess={() => setAuthorized(true)} />

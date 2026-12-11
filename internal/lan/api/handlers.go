@@ -40,10 +40,11 @@ func coverImageAllowed(raw string) bool {
 	return false
 }
 
-// Register 注册手机端白名单接口。除 /api/auth、/api/logout 外全部经过认证中间件。
+// Register 注册手机端白名单接口。除 /api/auth、/api/logout、/api/auth/status 外全部经过认证中间件。
 func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/api/auth", s.HandleAuth)
 	mux.HandleFunc("/api/logout", s.HandleLogout)
+	mux.HandleFunc("/api/auth/status", s.HandleAuthStatus)
 
 	routes := map[string]http.HandlerFunc{
 		"/api/library":             s.handleLibrary,

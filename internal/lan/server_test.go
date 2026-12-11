@@ -261,8 +261,8 @@ func TestSetAccessCode(t *testing.T) {
 	}
 	s := NewService(logger, dir, store, nil, Deps{})
 
-	// 非法输入被拒绝
-	for _, bad := range []string{"", "abc", "has space", "has-dash", strings.Repeat("a", 33)} {
+	// 非法输入被拒绝（空字符串除外：留空表示免认证）
+	for _, bad := range []string{"abc", "has space", "has-dash", strings.Repeat("a", 33)} {
 		if r := s.SetAccessCode(bad); r.OK {
 			t.Fatalf("SetAccessCode(%q) 应被拒绝", bad)
 		}
@@ -289,6 +289,72 @@ func TestSetAccessCode(t *testing.T) {
 	// 新 token 可验证
 	if !s.apiSvc.VerifyToken(s.apiSvc.IssueToken()) {
 		t.Fatal("新 token 应可验证")
+	}
+
+	// 留空访问码：持久化为空并进入免认证模式
+	if r := s.SetAccessCode(""); !r.OK {
+		t.Fatalf("SetAccessCode(\"\") 应成功: %s", r.Error)
+	}
+	if s.currentCode() != "" {
+		t.Fatalf("清空后访问码应为空, got %q", s.currentCode())
+	}
+	if !s.apiSvc.AuthDisabled() {
+		t.Fatal("留空访问码应进入免认证模式")
+	}
+	reloaded = config.New(dir, logger)
+	if got := reloaded.Secrets().LANAccessCode; got != "" {
+		t.Fatalf("空访问码未持久化: %q", got)
+	}
+	// 免认证模式下受保护接口放行（假 handler，避免依赖业务 service）
+	rec := httptest.NewRecorder()
+	s.apiSvc.AuthMiddleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/words", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("免认证模式受保护接口 status = %d, want 200", rec.Code)
+	}
+}
+
+// 访问码留空时应能开启服务；曾设置访问码但签名密钥损坏时仍阻止开启。
+func TestSetEnabledWithEmptyCode(t *testing.T) {
+	if _, err := firstLANIPv4(); err != nil {
+		t.Skipf("无可用内网 IPv4，跳过: %v", err)
+	}
+	dir := t.TempDir()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	store := config.New(dir, logger)
+	probe, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := probe.Addr().(*net.TCPAddr).Port
+	_ = probe.Close()
+	if err := store.UpdateSettings(func(st *config.Settings) {
+		st.LANPort = port
+		st.LANUseHTTPS = false // 免证书，专注验证凭据校验逻辑
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s := NewService(logger, dir, store, nil, Deps{})
+
+	// 全新安装：访问码与密钥都为空，应能开启（免认证）
+	if r := s.SetEnabled(true); !r.OK {
+		t.Fatalf("空访问码应能开启服务: %s", r.Error)
+	}
+	if r := s.SetEnabled(false); !r.OK {
+		t.Fatalf("关闭服务失败: %s", r.Error)
+	}
+
+	// 曾设置访问码但密钥损坏：fail-closed，阻止开启
+	if err := store.UpdateSecrets(func(se *config.Secrets) {
+		se.LANAccessCode = "ABC23456"
+		se.LANSigningKey = "!!!broken!!!"
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s.apiSvc.SetCredentials("ABC23456", "!!!broken!!!")
+	if r := s.SetEnabled(true); r.OK {
+		t.Fatal("签名密钥损坏时不应开启服务")
 	}
 }
 
