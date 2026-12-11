@@ -10,7 +10,7 @@ require (
 	github.com/mmcdole/gofeed v1.5.0
 	github.com/sashabaranov/go-openai v1.44.0
 	github.com/wailsapp/wails/v3 v3.1.0
-	golang.org/x/net v0.63.0
+	golang.org/x/net v0.64.0
 	modernc.org/sqlite v1.64.0
 )
 
