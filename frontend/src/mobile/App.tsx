@@ -1,14 +1,10 @@
 import {
-  createContext,
   useCallback,
-  useContext,
   useEffect,
   useMemo,
   useRef,
   useState,
   type ChangeEvent,
-  type MouseEvent as ReactMouseEvent,
-  type PointerEvent as ReactPointerEvent,
   type RefObject,
   type TouchEvent,
 } from 'react'
@@ -66,7 +62,6 @@ import {
   type FeedEpisode,
   type HistoryEntry,
   type LibraryFile,
-  type PlaybackInput,
   type ReadResult,
   type SubtitleItem,
   type Word,
@@ -75,6 +70,30 @@ import { errorMessage, hideImageOnError } from './helpers'
 import { SpeakIcon } from './primitives'
 import { usePlaybackProgress } from './usePlaybackProgress'
 import { getSpeakingKey, speak, stopSpeaking } from './tts'
+import {
+  BACK_GESTURE_DISTANCE_PX,
+  BACK_GESTURE_EDGE_PX,
+  BACK_GESTURE_TOLERANCE_PX,
+  DOWNLOAD_FEEDBACK_MS,
+  DOWNLOAD_LABELS,
+  GRADE_OPTIONS,
+  LEVEL_LABELS,
+  MAX_CANVAS_PIXELS,
+  MAX_WORDS,
+  OBJECT_URL_RELEASE_MS,
+  PDFJS_DATA_BASE,
+  TRANSCRIBE_POLL_MS,
+} from './constants'
+import { FEED_PLATFORM_LABELS, type FeedPlatform, dictLabel, feedPlatform } from './lib/feed'
+import { articleLines, downloadFileName, formatDuration, formatTime } from './lib/format'
+import { historyInputOf, playHistoryEntry } from './lib/playback'
+import { splitWordPos, wordTagLabels } from './lib/word'
+import {
+  type LookupHandler,
+  WordLookupContext,
+  lookupWordProps,
+  useWordLookup,
+} from './lib/wordLookup'
 
 type Tab = 'library' | 'words' | 'history' | 'feeds'
 
@@ -102,151 +121,6 @@ const tabItems = [
   { key: 'history' as Tab, label: '记录', icon: History },
   { key: 'feeds' as Tab, label: '订阅', icon: Rss },
 ]
-
-// 交互阈值与计时：集中放置，免得同类数字散落在各视图里。
-const TRANSCRIBE_POLL_MS = 1500
-const DOWNLOAD_FEEDBACK_MS = 2000
-const OBJECT_URL_RELEASE_MS = 60_000
-const BACK_GESTURE_EDGE_PX = 60
-const BACK_GESTURE_DISTANCE_PX = 80
-const BACK_GESTURE_TOLERANCE_PX = 60
-
-function formatTime(seconds: number): string {
-  if (!Number.isFinite(seconds) || seconds < 0) return '0:00'
-  const total = Math.floor(seconds)
-  const h = Math.floor(total / 3600)
-  const m = Math.floor((total % 3600) / 60)
-  const s = total % 60
-  const mm = h > 0 ? String(m).padStart(2, '0') : String(m)
-  return `${h > 0 ? `${h}:` : ''}${mm}:${String(s).padStart(2, '0')}`
-}
-
-// ---------- 长按查词：文章正文与字幕共用底部查词卡片 ----------
-type LookupHandler = (word: string, sentence: string, onSaved?: (word: string) => void) => void
-const WordLookupContext = createContext<LookupHandler>(() => {})
-function useWordLookup() {
-  return useContext(WordLookupContext)
-}
-
-// ECDICT 标签码 → 中文考试标签，与桌面端 WordHoverCard 保持一致。
-const WORD_TAG_LABELS: Record<string, string> = {
-  zk: '中考',
-  gk: '高考',
-  cet4: '四级',
-  cet6: '六级',
-  ky: '考研',
-  toefl: '托福',
-  ielts: '雅思',
-}
-function wordTagLabels(tag: string) {
-  return tag
-    .split(/[\s,]+/)
-    .filter(Boolean)
-    .map((t) => WORD_TAG_LABELS[t.toLowerCase()] || t)
-}
-// 把 "n. 苹果" 拆成词性 + 释义。
-function splitWordPos(line: string) {
-  const m = line.match(/^([a-z]+\.)\s*(.*)$/i)
-  return m ? { pos: m[1], text: m[2] } : { pos: '', text: line }
-}
-
-// 单词查词状态按 DOM 节点存，避免字幕随播放刷新时定时器丢失。
-const LOOKUP_LONG_PRESS_MS = 420
-const LOOKUP_MOVE_TOLERANCE = 14
-const wordLookupState = new WeakMap<
-  Element,
-  {
-    timer: number | null
-    x: number
-    y: number
-    scrollX: number
-    scrollY: number
-    startAt: number
-    fired: boolean
-    moved: boolean
-  }
->()
-// 生成单词查词事件：长按 420ms 或点击都能打开查词卡片。
-// 移动端长按单词时浏览器会发 pointercancel / contextmenu，不能据此取消计时器，
-// 只靠位移判断是否在滚动；fired 标记避免长按后紧接着的 click 重复打开。
-function lookupWordProps(onLookup: () => void) {
-  return {
-    onPointerDown: (e: ReactPointerEvent<HTMLSpanElement>) => {
-      const el = e.currentTarget
-      wordLookupState.set(el, {
-        timer: null,
-        x: e.clientX,
-        y: e.clientY,
-        scrollX: window.scrollX,
-        scrollY: window.scrollY,
-        startAt: Date.now(),
-        fired: false,
-        moved: false,
-      })
-      const st = wordLookupState.get(el)!
-      st.timer = window.setTimeout(() => {
-        if (st.moved) return
-        st.fired = true
-        st.timer = null
-        onLookup()
-      }, LOOKUP_LONG_PRESS_MS)
-    },
-    onPointerMove: (e: ReactPointerEvent<HTMLSpanElement>) => {
-      const st = wordLookupState.get(e.currentTarget)
-      // 明显滑动视为滚动，取消长按；14px 容忍手指轻微抖动。
-      // moved 必须一直保留到 click，避免滚动结束时浏览器补发的 click 打开查词。
-      if (
-        st &&
-        !st.moved &&
-        (Math.abs(e.clientX - st.x) > LOOKUP_MOVE_TOLERANCE ||
-          Math.abs(e.clientY - st.y) > LOOKUP_MOVE_TOLERANCE)
-      ) {
-        st.moved = true
-        if (st.timer !== null) {
-          window.clearTimeout(st.timer)
-          st.timer = null
-        }
-      }
-    },
-    onPointerUp: (e: ReactPointerEvent<HTMLSpanElement>) => {
-      const st = wordLookupState.get(e.currentTarget)
-      if (st && st.timer !== null) {
-        window.clearTimeout(st.timer)
-        st.timer = null
-      }
-    },
-    onPointerCancel: (e: ReactPointerEvent<HTMLSpanElement>) => {
-      const st = wordLookupState.get(e.currentTarget)
-      if (!st) return
-      // 滚动会触发 pointercancel，并可能伴随页面滚动；这种要取消长按并抑制后续 click。
-      // 若只是系统选词菜单抢走长按，位移和滚动都没变，保留定时器让查词照常弹出。
-      const scrolled = window.scrollX !== st.scrollX || window.scrollY !== st.scrollY
-      const earlyCancel = Date.now() - st.startAt < 120
-      if (st.moved || scrolled || earlyCancel) {
-        st.moved = true
-        if (st.timer !== null) {
-          window.clearTimeout(st.timer)
-          st.timer = null
-        }
-      }
-    },
-    // 阻止系统长按弹出的选词菜单，否则手势会被系统接管。
-    onContextMenu: (e: ReactMouseEvent<HTMLSpanElement>) => e.preventDefault(),
-    // 点击兜底：长按没被系统识别时点一下也能查词；滑动和长按后的 click 不再重复。
-    onClick: (e: ReactMouseEvent<HTMLSpanElement>) => {
-      const st = wordLookupState.get(e.currentTarget)
-      e.stopPropagation()
-      if (!st || st.moved || st.fired) {
-        if (st) {
-          st.moved = false
-          st.fired = false
-        }
-        return
-      }
-      onLookup()
-    },
-  }
-}
 
 // 手机端查词卡片：底部抽屉，展示词典详情并支持朗读与收藏。
 function WordLookupSheet({
@@ -984,16 +858,6 @@ function ArticleReadView({ file }: { file: LibraryFile }) {
   )
 }
 
-// pdf.js 处理中文还依赖两包旁路数据（都不在模块图里，按需 fetch）：
-// cmaps/ 是预定义 CMap，未内嵌中文字体的 PDF（Word、WPS 导出常见）缺了它会画成英文乱码；
-// standard_fonts/ 是 14 种标准字体，PDF 只写字体名不嵌字形时靠它还原字形。
-// 开发态由 Vite 直接提供 node_modules 下的文件，生产构建由 vite.config.ts 拷到 dist/pdfjs。
-const PDFJS_DATA_BASE = import.meta.env.DEV ? '/node_modules/pdfjs-dist' : '/pdfjs'
-
-// 单页画布的像素上限，用来在「按物理像素渲染」和「别把手机内存撑爆」之间取平衡。
-// 12MP 的 RGBA 位图约 48MB，超过这个量级中低端机会 alloc 失败或整页重排卡顿。
-const MAX_CANVAS_PIXELS = 12_000_000
-
 // 判断某个 PDF 字体该用衬线还是黑体来替代，拿不到确切字体名时返回 undefined，
 // 交给 patchCjkText 按字号推断。
 // pdf.js 的 fallbackName 只看字体描述符里的 Serif 标志位，很多中文字体（比如
@@ -1020,20 +884,6 @@ function readFontStyle(page: PDFPageProxy, fontName: string): { serif?: boolean;
   if (/song|sung|ming|serif|songti|宋|仿宋|楷|kai/.test(hint)) return { serif: true, bold }
   return { serif: undefined, bold }
 }
-
-// 素材库里的显示名可能带目录或文件系统不接受的字符，落盘前清理一遍。
-function downloadFileName(file: LibraryFile): string {
-  const raw = file.name || file.path.split('/').pop() || 'document.pdf'
-  const cleaned = raw.replace(/[\\/:*?"<>|]/g, '_').trim()
-  return cleaned || 'document.pdf'
-}
-
-const DOWNLOAD_LABELS = {
-  idle: '下载 PDF',
-  busy: '正在下载',
-  done: '已开始下载',
-  failed: '下载失败，点按重试',
-} as const
 
 // PdfReadView 把素材库里的 PDF 原样画到 canvas 上，代价是字体、版式、图片都跟原件一致。
 // pdf.js 体积不小，所以按需动态引入，只有真正打开 PDF 时才下载对应的 chunk。
@@ -1313,18 +1163,6 @@ function PdfReadView({ file }: { file: LibraryFile }) {
     </div>
   )
 }
-
-const LEVEL_LABELS = ['待学习', '遗忘', '模糊', '熟悉']
-const MAX_WORDS = 200
-
-// 与桌面端 frontend/src/lib/srs.ts 的 gradeOptions 保持一致：
-// 忘记=1、困难=3、良好=4、简单=5，后端据此应用 SM-2 排期。
-const GRADE_OPTIONS = [
-  { grade: 1, label: '忘记' },
-  { grade: 3, label: '困难' },
-  { grade: 4, label: '良好' },
-  { grade: 5, label: '简单' },
-] as const
 
 function WordsView({
   onOpenDict,
@@ -1712,49 +1550,6 @@ function HistoryView({ onPlay }: { onPlay: (entry: HistoryEntry) => void }) {
   )
 }
 
-function formatDuration(seconds: number): string {
-  if (!Number.isFinite(seconds) || seconds <= 0) return ''
-  return formatTime(seconds)
-}
-
-// 订阅源本身没有平台字段，按 URL 区分 B站 / YouTube / 普通 RSS。
-type FeedPlatform = 'bilibili' | 'youtube' | 'podcast'
-const FEED_PLATFORM_LABELS: Record<FeedPlatform, string> = {
-  bilibili: 'B站',
-  youtube: 'YouTube',
-  podcast: '播客',
-}
-function feedPlatform(url: string): FeedPlatform {
-  // 解析成 URL 后按 hostname/pathname 精确匹配，避免子串误判（如 evil.com/?x=bilibili.com）。
-  let parsed: URL
-  try {
-    parsed = new URL(url)
-  } catch {
-    try {
-      parsed = new URL('https://' + url)
-    } catch {
-      return 'podcast'
-    }
-  }
-  const host = parsed.hostname.toLowerCase()
-  const path = parsed.pathname.toLowerCase()
-  if (
-    host === 'bilibili.com' ||
-    host === 'b23.tv' ||
-    host.endsWith('.bilibili.com') ||
-    host.endsWith('.b23.tv') ||
-    path.startsWith('/bilibili/')
-  )
-    return 'bilibili'
-  if (
-    host === 'youtube.com' ||
-    host === 'youtu.be' ||
-    host.endsWith('.youtube.com') ||
-    path.startsWith('/youtube/')
-  )
-    return 'youtube'
-  return 'podcast'
-}
 function PlatformBadge({ url }: { url: string }) {
   const platform = feedPlatform(url)
   return (
@@ -1763,19 +1558,6 @@ function PlatformBadge({ url }: { url: string }) {
     </span>
   )
 }
-
-const DICT_LABELS: Record<string, string> = {
-  zk: '中考',
-  gk: '高考',
-  cet4: 'CET-4',
-  cet6: 'CET-6',
-  ky: '考研',
-  toefl: 'TOEFL',
-  ielts: 'IELTS',
-  gre: 'GRE',
-}
-
-const dictLabel = (tag: string) => DICT_LABELS[tag] || tag.toUpperCase()
 
 // DictBooksView 列出桌面端词典的各分级词书，显示本机学习进度，点击进入背诵。
 function DictBooksView({ onOpen }: { onOpen: (book: DictBook) => void }) {
@@ -2114,11 +1896,6 @@ function ArticleListView({ onOpen }: { onOpen: (item: ArticleItem, title: string
   )
 }
 
-// 把原文/译文按行拆开，译文行与原文行一一对应（保留空行占位）。
-function articleLines(text: string): string[] {
-  return text.split('\n').map((line) => line.trim())
-}
-
 // 新概念文章阅读页：原文/译文对照、整篇音频、逐句朗读、点词加入生词本、阅读进度。
 function ArticleStudyView({ article }: { article: ArticleItem }) {
   const openLookup = useWordLookup()
@@ -2275,47 +2052,6 @@ function ArticleStudyView({ article }: { article: ArticleItem }) {
       </button>
     </div>
   )
-}
-
-// historyInputOf 按桌面端的 historyKey 约定生成历史标识，保证手机与桌面共用同一进度。
-function historyInputOf(episode: FeedEpisode): PlaybackInput {
-  const base = {
-    title: episode.title || '未命名节目',
-    cover: episode.image || '',
-    sourceUrl: episode.link || '',
-    episodeId: episode.id,
-  }
-  if (episode.localPath) {
-    const isVideo = /\.(mp4|m4v|mov|webm|mkv)$/i.test(episode.localPath)
-    return {
-      ...base,
-      mediaKey: episode.localPath,
-      kind: 'podcast',
-      mediaKind: isVideo ? 'video' : 'audio',
-    }
-  }
-  if (episode.mediaUrl) {
-    return {
-      ...base,
-      mediaKey: episode.mediaUrl,
-      kind: 'podcast',
-      mediaKind: 'video',
-      preferProxy: true,
-    }
-  }
-  if (episode.audioUrl) {
-    return { ...base, mediaKey: episode.audioUrl, kind: 'podcast', mediaKind: 'audio' }
-  }
-  const yt = episode.link?.match(/(?:[?&]v=|youtu\.be\/|embed\/|shorts\/)([A-Za-z0-9_-]{11})/)
-  if (yt) {
-    return { ...base, mediaKey: `yt:${yt[1]}`, kind: 'youtube', mediaKind: 'video' }
-  }
-  const bv = episode.link?.match(/bilibili\.com\/video\/(BV[a-zA-Z0-9]+)/)
-  if (bv) {
-    const cid = episode.biliCid ? `:${episode.biliCid}` : ''
-    return { ...base, mediaKey: `bili:${bv[1]}${cid}`, kind: 'bilibili', mediaKind: 'video' }
-  }
-  return { ...base, mediaKey: '', kind: 'local', mediaKind: 'video' }
 }
 
 // EpisodePlayer 播放订阅节目：已下载文件走 /media，音频/直链视频走 /podcast-stream，
@@ -2689,60 +2425,6 @@ function FeedsView({ onSelectFeed }: { onSelectFeed: (feed: Feed) => void }) {
       )}
     </div>
   )
-}
-
-// 历史记录恢复播放：本地素材交给素材播放器，订阅来源构造最小节目对象交给订阅播放器。
-function playHistoryEntry(entry: HistoryEntry): {
-  file?: LibraryFile
-  episode?: FeedEpisode
-} {
-  if (entry.kind === 'local') {
-    return {
-      file: {
-        path: entry.mediaKey,
-        name: entry.title || entry.mediaKey.split('/').pop() || '素材',
-        type: entry.mediaKind === 'video' ? 'video' : 'audio',
-      },
-    }
-  }
-  const base: FeedEpisode = {
-    id: entry.episodeId || 0,
-    feedId: 0,
-    title: entry.title,
-    description: '',
-    audioUrl: '',
-    mediaUrl: '',
-    publishedAt: '',
-    duration: entry.duration,
-    localPath: '',
-    image: entry.cover || '',
-    link: entry.sourceUrl || '',
-  }
-  if (entry.kind === 'podcast') {
-    // 已下载节目用本地路径播放；在线节目用 episodeId 走 /podcast-stream 由桌面代理。
-    if (!/^https?:\/\//i.test(entry.mediaKey)) {
-      return { episode: { ...base, localPath: entry.mediaKey } }
-    }
-    if (entry.mediaKind === 'video') {
-      return { episode: { ...base, mediaUrl: entry.mediaKey } }
-    }
-    return { episode: { ...base, audioUrl: entry.mediaKey } }
-  }
-  if (entry.kind === 'youtube') {
-    const id = entry.mediaKey.replace(/^yt:/, '')
-    return { episode: { ...base, link: `https://www.youtube.com/watch?v=${id}` } }
-  }
-  if (entry.kind === 'bilibili') {
-    const [bvid, cid] = entry.mediaKey.replace(/^bili:/, '').split(':')
-    return {
-      episode: {
-        ...base,
-        link: `https://www.bilibili.com/video/${bvid}`,
-        biliCid: Number(cid) || 0,
-      },
-    }
-  }
-  return {}
 }
 
 export default function App() {
