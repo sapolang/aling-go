@@ -29,6 +29,8 @@ export function usePlaybackProgress(
 
   const resumeRef = useRef<number | null>(null)
   const appliedRef = useRef(false)
+  // 最近一次上报的进度点，pause 与卸载 cleanup 可能落在同一位置，用它去掉重复请求。
+  const lastSavedRef = useRef(-1)
 
   const applyResume = useCallback(() => {
     const el = mediaRef.current
@@ -48,6 +50,7 @@ export function usePlaybackProgress(
     let cancelled = false
     resumeRef.current = null
     appliedRef.current = false
+    lastSavedRef.current = -1
     void api
       .recordPlayback({
         mediaKey,
@@ -85,6 +88,7 @@ export function usePlaybackProgress(
     const timer = window.setInterval(() => {
       const el = mediaRef.current
       if (el && !el.paused && el.currentTime > 0) {
+        lastSavedRef.current = el.currentTime
         void api.submitProgress(mediaKey, el.currentTime, el.duration || 0)
       }
     }, 5000)
@@ -96,9 +100,12 @@ export function usePlaybackProgress(
     const el = mediaRef.current
     if (!el || !mediaKey || !active) return
     const save = () => {
-      if (el.currentTime > 0) {
-        void api.submitProgress(mediaKey, el.currentTime, el.duration || 0)
-      }
+      const position = el.currentTime
+      if (position <= 0) return
+      // 同一播放位置已上报过（如 pause 紧接着卸载）就不再重复提交。
+      if (Math.abs(position - lastSavedRef.current) < 0.5) return
+      lastSavedRef.current = position
+      void api.submitProgress(mediaKey, position, el.duration || 0)
     }
     const onMeta = () => applyResume()
     el.addEventListener('loadedmetadata', onMeta)

@@ -600,14 +600,11 @@ function Player({
   const transcribeActiveRef = useRef(true)
   const isVideo = file.type === 'video'
 
-  // 拉取字幕；transcribe 完成后用它刷新，让新字幕立即显示。
-  const refreshSubtitles = useCallback(async () => {
-    try {
-      const subs = await api.subtitles(file.path)
-      setSubtitles(subs || [])
-    } catch {
-      setSubtitles([])
-    }
+  // 拉取字幕数据；初次加载与 transcribe 完成后刷新共用这一条路径，
+  // 状态更新交给调用点判断是否还挂在当前素材上。
+  const fetchSubtitles = useCallback(async () => {
+    const subs = await api.subtitles(file.path)
+    return subs || []
   }, [file.path])
 
   usePlaybackProgress(
@@ -643,7 +640,9 @@ function Player({
         setTranscribeState(status.status)
         if (status.status === 'done') {
           setTranscribeError('')
-          await refreshSubtitles()
+          const subs = await fetchSubtitles().catch(() => [] as SubtitleItem[])
+          if (!transcribeActiveRef.current) return
+          setSubtitles(subs)
         } else if (status.status === 'failed') {
           setTranscribeError(status.error || '转录失败，请重试')
         }
@@ -655,7 +654,7 @@ function Player({
       }
     }
     void check()
-  }, [file.path, refreshSubtitles])
+  }, [file.path, fetchSubtitles])
 
   const startTranscribe = async () => {
     setTranscribeState('running')
@@ -672,10 +671,9 @@ function Player({
   useEffect(() => {
     let cancelled = false
     transcribeActiveRef.current = true
-    void api
-      .subtitles(file.path)
+    void fetchSubtitles()
       .then((subs) => {
-        if (!cancelled) setSubtitles(subs || [])
+        if (!cancelled) setSubtitles(subs)
       })
       .catch(() => {
         if (!cancelled) setSubtitles([])
@@ -694,7 +692,7 @@ function Player({
       transcribeActiveRef.current = false
       stopPolling()
     }
-  }, [file.path, pollTranscribeStatus, stopPolling])
+  }, [file.path, pollTranscribeStatus, stopPolling, fetchSubtitles])
 
   const activeIndex = useMemo(() => {
     for (let i = 0; i < subtitles.length; i++) {
@@ -2525,22 +2523,29 @@ function EpisodeList({ feed, onPlay }: { feed: Feed; onPlay: (episode: FeedEpiso
   const [hasMore, setHasMore] = useState(false)
 
   const load = useCallback(
-    (offset: number) => {
+    async (offset: number, isActive: () => boolean = () => true) => {
       setLoading(true)
-      api
-        .feedEpisodes(feed.id, 30, offset)
-        .then((data) => {
-          setEpisodes((prev) => (offset === 0 ? data.episodes : [...prev, ...data.episodes]))
-          setHasMore(data.hasMore)
-        })
-        .catch((err) => setError(errorMessage(err, '加载失败')))
-        .finally(() => setLoading(false))
+      try {
+        const data = await api.feedEpisodes(feed.id, 30, offset)
+        if (!isActive()) return
+        setEpisodes((prev) => (offset === 0 ? data.episodes : [...prev, ...data.episodes]))
+        setHasMore(data.hasMore)
+      } catch (err) {
+        if (!isActive()) return
+        setError(errorMessage(err, '加载失败'))
+      } finally {
+        if (isActive()) setLoading(false)
+      }
     },
     [feed.id],
   )
 
   useEffect(() => {
-    load(0)
+    let cancelled = false
+    void load(0, () => !cancelled)
+    return () => {
+      cancelled = true
+    }
   }, [load])
 
   return (
