@@ -71,6 +71,8 @@ import {
   type SubtitleItem,
   type Word,
 } from './api'
+import { errorMessage, hideImageOnError } from './helpers'
+import { SpeakIcon } from './primitives'
 import { usePlaybackProgress } from './usePlaybackProgress'
 import { getSpeakingKey, speak, stopSpeaking } from './tts'
 
@@ -100,6 +102,14 @@ const tabItems = [
   { key: 'history' as Tab, label: '记录', icon: History },
   { key: 'feeds' as Tab, label: '订阅', icon: Rss },
 ]
+
+// 交互阈值与计时：集中放置，免得同类数字散落在各视图里。
+const TRANSCRIBE_POLL_MS = 1500
+const DOWNLOAD_FEEDBACK_MS = 2000
+const OBJECT_URL_RELEASE_MS = 60_000
+const BACK_GESTURE_EDGE_PX = 60
+const BACK_GESTURE_DISTANCE_PX = 80
+const BACK_GESTURE_TOLERANCE_PX = 60
 
 function formatTime(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds < 0) return '0:00'
@@ -267,7 +277,7 @@ function WordLookupSheet({
         setExists(words.some((w) => w.word.toLowerCase() === key))
       })
       .catch((err) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : '查询失败')
+        if (!cancelled) setError(errorMessage(err, '查询失败'))
       })
       .finally(() => {
         if (!cancelled) setLoading(false)
@@ -299,7 +309,7 @@ function WordLookupSheet({
       setAdded(true)
       onSaved?.(entry.word)
     } catch (err) {
-      setError(err instanceof Error ? err.message : '收藏失败')
+      setError(errorMessage(err, '收藏失败'))
     } finally {
       setSaving(false)
     }
@@ -342,9 +352,7 @@ function WordLookupSheet({
                 data-active={getSpeakingKey() === `lookup-${entry.word}`}
                 onClick={() => void speak(entry.word, `lookup-${entry.word}`)}
               >
-                <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor">
-                  <path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02z" />
-                </svg>
+                <SpeakIcon />
               </button>
               <button
                 type="button"
@@ -532,7 +540,7 @@ function AuthGate({ onSuccess }: { onSuccess: () => void }) {
       await authenticate(code.trim())
       onSuccess()
     } catch (err) {
-      setError(err instanceof Error ? err.message : '验证失败')
+      setError(errorMessage(err, '验证失败'))
     } finally {
       setBusy(false)
     }
@@ -629,7 +637,7 @@ function Player({
         const status = await api.transcribeStatus(file.path)
         if (!transcribeActiveRef.current) return
         if (status.status === 'running') {
-          transcribePollRef.current = window.setTimeout(() => void check(), 1500)
+          transcribePollRef.current = window.setTimeout(() => void check(), TRANSCRIBE_POLL_MS)
           return
         }
         setTranscribeState(status.status)
@@ -847,7 +855,7 @@ function LibraryView({
         if (!cancelled) setFiles(data.files || [])
       })
       .catch((err) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : '加载失败')
+        if (!cancelled) setError(errorMessage(err, '加载失败'))
       })
       .finally(() => {
         if (!cancelled) setLoading(false)
@@ -919,7 +927,7 @@ function ArticleReadView({ file }: { file: LibraryFile }) {
         setResult(data)
       })
       .catch((err) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : '读取失败')
+        if (!cancelled) setError(errorMessage(err, '读取失败'))
       })
     return () => {
       cancelled = true
@@ -1075,7 +1083,7 @@ function PdfReadView({ file }: { file: LibraryFile }) {
         setDoc(loaded)
       } catch (err) {
         if (cancelled) return
-        setError(err instanceof Error ? err.message : 'PDF 加载失败')
+        setError(errorMessage(err, 'PDF 加载失败'))
       }
     })()
     return () => {
@@ -1180,7 +1188,7 @@ function PdfReadView({ file }: { file: LibraryFile }) {
         if (cancelled) return
         // 快速翻页/缩放会取消上一次渲染，属于正常流程，不该当错误展示。
         if (err instanceof Error && err.name === 'RenderingCancelledException') return
-        setError(err instanceof Error ? err.message : 'PDF 渲染失败')
+        setError(errorMessage(err, 'PDF 渲染失败'))
         setRendering(false)
       }
     })()
@@ -1199,7 +1207,7 @@ function PdfReadView({ file }: { file: LibraryFile }) {
   // 结果只在按钮上短暂反馈，避免用户以为还能再点一次。
   useEffect(() => {
     if (downloadState !== 'done' && downloadState !== 'failed') return
-    const timer = window.setTimeout(() => setDownloadState('idle'), 2000)
+    const timer = window.setTimeout(() => setDownloadState('idle'), DOWNLOAD_FEEDBACK_MS)
     return () => window.clearTimeout(timer)
   }, [downloadState])
 
@@ -1220,7 +1228,7 @@ function PdfReadView({ file }: { file: LibraryFile }) {
       link.click()
       link.remove()
       // 立刻 revoke 会让部分浏览器中断保存，推迟释放；对象 URL 只是个引用，留一会儿无妨。
-      window.setTimeout(() => URL.revokeObjectURL(url), 60_000)
+      window.setTimeout(() => URL.revokeObjectURL(url), OBJECT_URL_RELEASE_MS)
       setDownloadState('done')
     } catch (err) {
       console.error('PDF 下载失败', err)
@@ -1354,7 +1362,7 @@ function WordsView({
         setReviewWords(review || [])
       })
       .catch((err) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : '加载失败')
+        if (!cancelled) setError(errorMessage(err, '加载失败'))
       })
       .finally(() => {
         if (!cancelled) setLoading(false)
@@ -1370,7 +1378,7 @@ function WordsView({
       await api.submitReview(id, quality)
       setReviewWords((prev) => prev.filter((w) => w.id !== id))
     } catch (err) {
-      setError(err instanceof Error ? err.message : '提交失败')
+      setError(errorMessage(err, '提交失败'))
     }
   }
 
@@ -1392,7 +1400,7 @@ function WordsView({
       setFlipped(false)
       setReciteIndex((i) => i + 1)
     } catch (err) {
-      setError(err instanceof Error ? err.message : '提交失败')
+      setError(errorMessage(err, '提交失败'))
     } finally {
       setGrading(false)
     }
@@ -1465,9 +1473,7 @@ function WordsView({
                   }}
                   onKeyDown={(e) => e.stopPropagation()}
                 >
-                  <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor">
-                    <path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z" />
-                  </svg>
+                  <SpeakIcon size={20} loud />
                 </button>
               </div>
               {current.phonetic && <span className="m-phonetic">/{current.phonetic}/</span>}
@@ -1578,9 +1584,7 @@ function WordsView({
                         )
                       }
                     >
-                      <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor">
-                        <path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z" />
-                      </svg>
+                      <SpeakIcon loud />
                     </button>
                   </div>
                   <span className="m-level" data-level={word.level}>
@@ -1641,7 +1645,7 @@ function HistoryView({ onPlay }: { onPlay: (entry: HistoryEntry) => void }) {
         if (!cancelled) setItems(data || [])
       })
       .catch((err) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : '加载失败')
+        if (!cancelled) setError(errorMessage(err, '加载失败'))
       })
     return () => {
       cancelled = true
@@ -1664,9 +1668,7 @@ function HistoryView({ onPlay }: { onPlay: (entry: HistoryEntry) => void }) {
                 src={feedImageURL(item.cover)}
                 alt=""
                 loading="lazy"
-                onError={(e) => {
-                  ;(e.currentTarget as HTMLImageElement).style.visibility = 'hidden'
-                }}
+                onError={hideImageOnError}
               />
             ) : (
               <span className="m-media-icon" data-type={item.kind}>
@@ -1805,7 +1807,7 @@ function DictBooksView({ onOpen }: { onOpen: (book: DictBook) => void }) {
         })
       })
       .catch((err) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : '加载失败')
+        if (!cancelled) setError(errorMessage(err, '加载失败'))
       })
       .finally(() => {
         if (!cancelled) setLoading(false)
@@ -1872,7 +1874,7 @@ function DictReciteView({ book }: { book: DictBook }) {
         setIndex(progress.index > 0 && progress.index < (data || []).length ? progress.index : 0)
       })
       .catch((err) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : '加载词书失败')
+        if (!cancelled) setError(errorMessage(err, '加载词书失败'))
       })
       .finally(() => {
         if (!cancelled) setLoading(false)
@@ -1902,7 +1904,7 @@ function DictReciteView({ book }: { book: DictBook }) {
       await api.dictAdd(unknown)
       setAdded(true)
     } catch (err) {
-      setError(err instanceof Error ? err.message : '加入生词本失败')
+      setError(errorMessage(err, '加入生词本失败'))
     } finally {
       setSaving(false)
     }
@@ -1979,9 +1981,7 @@ function DictReciteView({ book }: { book: DictBook }) {
             }}
             onKeyDown={(e) => e.stopPropagation()}
           >
-            <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor">
-              <path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z" />
-            </svg>
+            <SpeakIcon size={20} loud />
           </button>
         </div>
         {current.phonetic && <span className="m-phonetic">/{current.phonetic}/</span>}
@@ -2027,7 +2027,7 @@ function ArticleListView({ onOpen }: { onOpen: (item: ArticleItem, title: string
         if (!cancelled) setCategories(cats || [])
       })
       .catch((err) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : '加载失败')
+        if (!cancelled) setError(errorMessage(err, '加载失败'))
       })
       .finally(() => {
         if (!cancelled) setLoading(false)
@@ -2037,19 +2037,23 @@ function ArticleListView({ onOpen }: { onOpen: (item: ArticleItem, title: string
     }
   }, [])
 
+  const categoryReqRef = useRef(0)
   const openCategory = (cat: ArticleCategory) => {
+    const req = ++categoryReqRef.current
     setActive(cat)
     setLoading(true)
     api
       .articleList(cat.enName)
       .then((items) => {
+        if (req !== categoryReqRef.current) return
         setArticles(items || [])
       })
       .catch((err) => {
-        setError(err instanceof Error ? err.message : '加载失败')
+        if (req !== categoryReqRef.current) return
+        setError(errorMessage(err, '加载失败'))
       })
       .finally(() => {
-        setLoading(false)
+        if (req === categoryReqRef.current) setLoading(false)
       })
   }
 
@@ -2081,6 +2085,7 @@ function ArticleListView({ onOpen }: { onOpen: (item: ArticleItem, title: string
         type="button"
         className="m-article-back"
         onClick={() => {
+          categoryReqRef.current++
           setActive(null)
           setArticles([])
           setError('')
@@ -2139,7 +2144,7 @@ function ArticleStudyView({ article }: { article: ArticleItem }) {
         }
       })
       .catch((err) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : '加载失败')
+        if (!cancelled) setError(errorMessage(err, '加载失败'))
       })
       .finally(() => {
         if (!cancelled) setLoading(false)
@@ -2163,7 +2168,7 @@ function ArticleStudyView({ article }: { article: ArticleItem }) {
       await api.articleSaveProgress(article.id, 0, true)
       setCompleted(true)
     } catch (err) {
-      setError(err instanceof Error ? err.message : '保存失败')
+      setError(errorMessage(err, '保存失败'))
     } finally {
       setSaving(false)
     }
@@ -2198,13 +2203,13 @@ function ArticleStudyView({ article }: { article: ArticleItem }) {
               else el.pause()
             }}
           >
-            <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor">
-              {audioPlaying ? (
+            {audioPlaying ? (
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor">
                 <path d="M6 5h4v14H6zm8 0h4v14h-4z" />
-              ) : (
-                <path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02z" />
-              )}
-            </svg>
+              </svg>
+            ) : (
+              <SpeakIcon size={20} />
+            )}
           </button>
         )}
       </div>
@@ -2251,9 +2256,7 @@ function ArticleStudyView({ article }: { article: ArticleItem }) {
                   aria-label="朗读本句"
                   onClick={() => void speak(line, `article-${article.id}-line-${i}`)}
                 >
-                  <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
-                    <path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02z" />
-                  </svg>
+                  <SpeakIcon size={16} />
                 </button>
               </div>
               {translation && <div className="m-article-line-zh">{translation}</div>}
@@ -2406,7 +2409,7 @@ function EpisodePlayer({
         if (!cancelled) setSource(src)
       })
       .catch((err) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : '加载失败')
+        if (!cancelled) setError(errorMessage(err, '加载失败'))
       })
       .finally(() => {
         if (!cancelled) setLoading(false)
@@ -2530,7 +2533,7 @@ function EpisodeList({ feed, onPlay }: { feed: Feed; onPlay: (episode: FeedEpiso
           setEpisodes((prev) => (offset === 0 ? data.episodes : [...prev, ...data.episodes]))
           setHasMore(data.hasMore)
         })
-        .catch((err) => setError(err instanceof Error ? err.message : '加载失败'))
+        .catch((err) => setError(errorMessage(err, '加载失败')))
         .finally(() => setLoading(false))
     },
     [feed.id],
@@ -2557,9 +2560,7 @@ function EpisodeList({ feed, onPlay }: { feed: Feed; onPlay: (episode: FeedEpiso
                   src={feedImageURL(ep.image || feed.image)}
                   alt=""
                   loading="lazy"
-                  onError={(e) => {
-                    ;(e.currentTarget as HTMLImageElement).style.visibility = 'hidden'
-                  }}
+                  onError={hideImageOnError}
                 />
               ) : (
                 <span className="m-media-icon" data-type="podcast">
@@ -2611,7 +2612,7 @@ function FeedsView({ onSelectFeed }: { onSelectFeed: (feed: Feed) => void }) {
         if (!cancelled) setFeeds(data.feeds || [])
       })
       .catch((err) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : '加载失败')
+        if (!cancelled) setError(errorMessage(err, '加载失败'))
       })
       .finally(() => {
         if (!cancelled) setLoading(false)
@@ -2643,9 +2644,7 @@ function FeedsView({ onSelectFeed }: { onSelectFeed: (feed: Feed) => void }) {
           src={feedImageURL(feed.image)}
           alt=""
           loading="lazy"
-          onError={(e) => {
-            ;(e.currentTarget as HTMLImageElement).style.visibility = 'hidden'
-          }}
+          onError={hideImageOnError}
         />
       ) : (
         <span className="m-media-icon">
@@ -2813,7 +2812,8 @@ export default function App() {
   const onTouchStart = (e: TouchEvent<HTMLDivElement>) => {
     const touch = e.touches[0]
     // 只认屏幕左缘起手，避免滚动列表时误触发返回。
-    if (touch.clientX < 60) touchStart.current = { x: touch.clientX, y: touch.clientY }
+    if (touch.clientX < BACK_GESTURE_EDGE_PX)
+      touchStart.current = { x: touch.clientX, y: touch.clientY }
   }
 
   const onTouchEnd = (e: TouchEvent<HTMLDivElement>) => {
@@ -2823,7 +2823,12 @@ export default function App() {
     // 划词时手指会横向拖动，有选中内容就不当作返回手势。
     if (window.getSelection()?.toString()) return
     const touch = e.changedTouches[0]
-    if (touch.clientX - start.x > 80 && Math.abs(touch.clientY - start.y) < 60) handleBack()
+    if (
+      touch.clientX - start.x > BACK_GESTURE_DISTANCE_PX &&
+      Math.abs(touch.clientY - start.y) < BACK_GESTURE_TOLERANCE_PX
+    ) {
+      handleBack()
+    }
   }
 
   // 同步媒体播放状态给迷你条；媒体元素由推入层异步挂载，依赖 layer 重新绑定。
