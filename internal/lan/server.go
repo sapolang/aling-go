@@ -93,8 +93,8 @@ func NewService(logger *slog.Logger, dataDir string, store *config.Store, assets
 			return store.Settings().LANUseHTTPS
 		}),
 	}
-	// SetCredentials 内部完成签名密钥解码并清空失败计数；密钥缺失/损坏时
-	// 会 fail-closed 清空访问码，这里提示用户重新生成。
+	// SetCredentials 内部完成签名密钥解码并清空失败计数；访问码留空为免认证，
+	// 访问码非空但密钥缺失/损坏时才 fail-closed 清空，这里提示用户重新生成。
 	s.apiSvc.SetCredentials(secrets.LANAccessCode, secrets.LANSigningKey)
 	if secrets.LANAccessCode != "" && s.apiSvc.CurrentCode() == "" {
 		logger.Warn("LAN 访问码已失效：签名密钥缺失或损坏，请在设置页重新生成访问码")
@@ -342,8 +342,12 @@ func (s *Service) Status() LANStatus {
 }
 
 func (s *Service) SetEnabled(enabled bool) Result {
-	if enabled && s.apiSvc.CurrentCode() == "" {
-		return Result{Error: "请先生成访问码"}
+	// 访问码可留空表示免认证，允许直接开启。
+	// 只有「曾设置过访问码但签名密钥损坏」的 fail-closed 状态才阻止，避免
+	// 用户以为服务正常开启、手机端却始终 401。
+	secrets := s.store.Secrets()
+	if enabled && secrets.LANAccessCode != "" && s.apiSvc.CurrentCode() == "" {
+		return Result{Error: "访问码已失效，请在设置页重新生成"}
 	}
 	if err := s.store.UpdateSettings(func(st *config.Settings) { st.LANEnabled = enabled }); err != nil {
 		return Result{Error: err.Error()}
@@ -438,16 +442,19 @@ func (s *Service) RegenerateCode() Result {
 }
 
 // SetAccessCode 手动设置访问码。与 RegenerateCode 一样轮换签名密钥，
-// 使所有旧设备立即失效。访问码只用于手机登录，限制为 4-32 位字母数字，
+// 使所有旧设备立即失效。访问码只用于手机登录，非空时限制为 4-32 位字母数字，
 // 避免空格/特殊字符在 JSON 与输入框里造成歧义。
+// 留空表示关闭访问码校验：同一 WiFi 下的任何设备都可访问，仅适合可信网络。
 func (s *Service) SetAccessCode(code string) Result {
 	code = strings.TrimSpace(code)
-	if len(code) < 4 || len(code) > 32 {
-		return Result{Error: "访问码长度需为 4-32 位"}
-	}
-	for _, r := range code {
-		if (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') {
-			return Result{Error: "访问码只能包含字母和数字"}
+	if code != "" {
+		if len(code) < 4 || len(code) > 32 {
+			return Result{Error: "访问码长度需为 4-32 位，留空则不校验访问码"}
+		}
+		for _, r := range code {
+			if (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') {
+				return Result{Error: "访问码只能包含字母和数字"}
+			}
 		}
 	}
 	return s.applyCode(code)

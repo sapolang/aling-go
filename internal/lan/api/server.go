@@ -99,7 +99,10 @@ type Server struct {
 	authMu     sync.RWMutex
 	code       string
 	signingKey []byte
-	fails      map[string]*failState
+	// authDisabled 表示用户主动留空访问码，手机端无需登录即可访问。
+	// 它与 fail-closed（密钥损坏导致 code 被清空）互斥：后者保留认证要求，拒绝所有请求。
+	authDisabled bool
+	fails        map[string]*failState
 
 	// transcribeMu 保护 transcribeJobs：手机端触发的异步转录状态，按媒体路径索引。
 	transcribeMu   sync.RWMutex
@@ -126,19 +129,33 @@ func New(deps Deps, useHTTPS func() bool) *Server {
 }
 
 // SetCredentials 更新访问码与签名密钥，轮换后旧 Cookie 全部失效，并清空失败计数。
-// code 由上层校验，encodedKey 为 base64.RawStdEncoding 编码的签名密钥。
-// 密钥缺失或损坏时 fail-closed：清空访问码，使登录与 token 校验全部失败，
-// 避免用空密钥签出的 token 绕过认证与限流。用户在桌面设置页重新生成访问码即可恢复。
+// encodedKey 为 base64.RawStdEncoding 编码的签名密钥。
+//
+// code 为空表示用户主动留空访问码（免认证模式）：手机端无需登录即可访问，
+// 是否放行的判断依据是 authDisabled，而不是清空后的 code。
+// 密钥缺失/损坏时：若访问码非空则 fail-closed（清空访问码、保留认证要求，
+// 让登录与 token 校验全部失败，避免用空密钥签出的 token 绕过认证与限流），
+// 用户需在桌面设置页重新生成；若访问码本就为空，免认证不依赖 token，不受影响。
 func (s *Server) SetCredentials(code, encodedKey string) {
 	key, ok := decodeSigningKey(encodedKey)
-	if !ok {
+	authDisabled := code == ""
+	if !ok && !authDisabled {
 		code = ""
+		key = nil
 	}
 	s.authMu.Lock()
 	defer s.authMu.Unlock()
 	s.code = code
 	s.signingKey = key
+	s.authDisabled = authDisabled
 	s.fails = make(map[string]*failState)
+}
+
+// AuthDisabled 返回当前是否为免认证模式（访问码为空且由用户主动设置）。
+func (s *Server) AuthDisabled() bool {
+	s.authMu.RLock()
+	defer s.authMu.RUnlock()
+	return s.authDisabled
 }
 
 // CurrentCode 返回当前访问码，仅供桌面端设置页显示，不经过 HTTP 暴露。
@@ -289,6 +306,12 @@ func (s *Server) HandleAuth(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	// 免认证模式：无需访问码，任何 POST 都成功。不签发 Cookie——
+	// 此时签名密钥可能为空，签出的 token 无意义且 AuthMiddleware 已直接放行。
+	if s.AuthDisabled() {
+		s.writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+		return
+	}
 	ip := clientIP(r)
 	if s.isBlocked(ip) {
 		s.writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "请求过于频繁"})
@@ -349,8 +372,23 @@ func (s *Server) HandleLogout(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
+// HandleAuthStatus 返回是否需要访问码，供手机端启动时决定是否直接进入。
+// 该接口不经过认证中间件；只暴露布尔状态，不泄露访问码本身。
+func (s *Server) HandleAuthStatus(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	s.writeJSON(w, http.StatusOK, map[string]bool{"authRequired": !s.AuthDisabled()})
+}
+
 func (s *Server) AuthMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// 免认证模式：访问码为空，所有请求直接放行。
+		if s.AuthDisabled() {
+			next.ServeHTTP(w, r)
+			return
+		}
 		cookie, err := r.Cookie(AuthCookieName)
 		if err != nil || !s.verifyToken(cookie.Value) {
 			s.writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "未授权"})

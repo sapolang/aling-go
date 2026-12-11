@@ -87,8 +87,8 @@ export default function SettingsLAN() {
   }
 
   const accessURL = status?.publicUrl || status?.localAddress || ''
-  // HTTPS 无需证书即可使用的说法不成立；HTTP 是显式的不安全模式，仍需访问码。
-  const canEnable = Boolean(status?.accessCodeSet && (!status?.useHttps || status?.certExists))
+  // 访问码留空表示免认证，不阻止开启。HTTPS 仍需证书；HTTP 是显式的不安全模式。
+  const canEnable = Boolean(status && (!status.useHttps || status.certExists))
 
   return (
     <>
@@ -206,20 +206,20 @@ export default function SettingsLAN() {
 
         <SettingsRow
           title="访问码"
-          description="手机端首次登录时输入。可自定义 4-32 位字母数字；保存或重新生成后，所有旧设备需重新输入。"
+          description="手机端首次登录时输入。可自定义 4-32 位字母数字；留空则关闭校验，同一 WiFi 下的任何设备都可直接访问，仅建议在可信网络使用。保存或重新生成后，所有旧设备需重新输入。"
         >
           <div className="flex w-full max-w-md flex-col gap-2">
             <div className="flex items-center gap-2">
               <Input
                 className="h-9 font-mono"
-                placeholder="输入 4-32 位字母或数字"
+                placeholder="留空则不校验，或输入 4-32 位字母或数字"
                 value={codeInput}
                 onChange={(e) => setCodeInput(e.target.value)}
               />
               <Button
                 size="sm"
                 variant="outline"
-                disabled={busy || !codeInput.trim()}
+                disabled={busy || codeInput.trim() === code}
                 onClick={() =>
                   run(() => window.api.lanSetAccessCode(codeInput.trim()), '访问码已保存')
                 }
@@ -236,7 +236,9 @@ export default function SettingsLAN() {
                 重新生成
               </Button>
             </div>
-            <span className="text-xs text-muted-foreground">当前：{code || '未生成'}</span>
+            <span className="text-xs text-muted-foreground">
+              当前：{code ? code : '未设置（免访问码，任何设备可直接访问）'}
+            </span>
           </div>
         </SettingsRow>
 

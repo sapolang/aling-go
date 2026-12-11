@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -40,8 +41,9 @@ func TestRandomCode(t *testing.T) {
 	}
 }
 
-// 签名密钥缺失或损坏时必须 fail-closed：清空访问码，且用空密钥签出的
-// token 不能通过校验（HMAC 用 nil key 仍可计算出确定值，否则可离线伪造）。
+// 签名密钥缺失或损坏时必须 fail-closed：清空访问码、保持认证要求（不允许
+// 免认证放行），且用空密钥签出的 token 不能通过校验（HMAC 用 nil key 仍可
+// 计算出确定值，否则可离线伪造）。
 func TestInvalidSigningKeyFailsClosed(t *testing.T) {
 	cases := []struct {
 		name string
@@ -57,17 +59,29 @@ func TestInvalidSigningKeyFailsClosed(t *testing.T) {
 			if got := s.CurrentCode(); got != "" {
 				t.Fatalf("无效签名密钥时访问码应被清空, got %q", got)
 			}
+			// 有访问码但密钥损坏不能被误判为免认证，否则任何人都可访问。
+			if s.AuthDisabled() {
+				t.Fatal("无效签名密钥时不能进入免认证模式")
+			}
 			if s.VerifyToken(s.IssueToken()) {
 				t.Fatal("无效签名密钥时任何 token 都不应通过校验")
+			}
+			// 受保护接口必须返回 401，不能放行。
+			rec := httptest.NewRecorder()
+			s.AuthMiddleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusOK)
+			})).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/words", nil))
+			if rec.Code != http.StatusUnauthorized {
+				t.Fatalf("fail-closed 时受保护接口 status = %d, want 401", rec.Code)
 			}
 		})
 	}
 
-	// 没有访问码时，空密钥签出的 token 也不能通过。
+	// 访问码留空是用户主动选择的免认证模式，与密钥损坏导致的 fail-closed 不同。
 	s := New(Deps{}, nil)
-	s.SetCredentials("", "")
-	if s.VerifyToken(s.IssueToken()) {
-		t.Fatal("未配置访问码时 token 不应通过校验")
+	s.SetCredentials("", testSigningKey)
+	if !s.AuthDisabled() {
+		t.Fatal("访问码留空应进入免认证模式")
 	}
 }
 
@@ -221,6 +235,67 @@ func TestAuthMiddleware(t *testing.T) {
 	handler.ServeHTTP(rec, req)
 	if !ok || rec.Code != http.StatusOK {
 		t.Fatal("request with valid cookie should pass")
+	}
+}
+
+// 访问码留空进入免认证模式：受保护接口与媒体路由直接放行，
+// 认证状态接口报告 authRequired=false，登录请求也无需访问码。
+func TestOpenAccessWhenCodeEmpty(t *testing.T) {
+	s := New(Deps{}, nil)
+	s.SetCredentials("", testSigningKey)
+
+	// 无 Cookie 访问受保护接口应放行（用假 handler，避免依赖业务 service）
+	rec := httptest.NewRecorder()
+	s.AuthMiddleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/words", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("免认证模式受保护接口 status = %d, want 200", rec.Code)
+	}
+
+	mux := http.NewServeMux()
+	s.Register(mux)
+
+	// 认证状态接口应报告不需要访问码
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/auth/status", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("/api/auth/status status = %d, want 200", rec.Code)
+	}
+	var status struct {
+		AuthRequired *bool `json:"authRequired"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &status); err != nil {
+		t.Fatal(err)
+	}
+	if status.AuthRequired == nil || *status.AuthRequired {
+		t.Fatalf("authRequired = %v, want false", status.AuthRequired)
+	}
+
+	// 免认证模式下登录请求无需访问码也应成功
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/auth", strings.NewReader(`{}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("免认证模式 /api/auth status = %d, want 200", rec.Code)
+	}
+}
+
+// 需要访问码时，认证状态接口应报告 authRequired=true，且无 Cookie 被拒绝。
+func TestAuthStatusWhenCodeRequired(t *testing.T) {
+	s := newTestService(t)
+	mux := http.NewServeMux()
+	s.Register(mux)
+
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/auth/status", nil))
+	var status struct {
+		AuthRequired *bool `json:"authRequired"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &status); err != nil {
+		t.Fatal(err)
+	}
+	if status.AuthRequired == nil || !*status.AuthRequired {
+		t.Fatalf("authRequired = %v, want true", status.AuthRequired)
 	}
 }
 
