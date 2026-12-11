@@ -3,6 +3,10 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <!-- 浏览器态用带 media 的两条区分深浅色；不支持 media 的旧内核落到下面这条兜底。
+         Android 安装态的地址栏/状态栏取 manifest 的 theme_color（单值、不支持 media），
+         会固定为浅色，属平台限制，无法用 meta 覆盖。 -->
+    <meta name="theme-color" content="#f7fbf9" />
     <meta name="theme-color" content="#f7fbf9" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#0e1714" media="(prefers-color-scheme: dark)" />
     <meta name="apple-mobile-web-app-capable" content="yes" />

@@ -1,5 +1,7 @@
-// 手机 PWA Service Worker：缓存应用外壳与接口数据，媒体流与认证不拦截。
-const CACHE = 'aling-mobile-v6'
+// 手机 PWA Service Worker：只缓存应用外壳与构建产物，媒体流与接口不拦截。
+// v7：v6 及更早版本曾缓存 /api/ 响应，其中含生词、历史、收藏等私有数据；
+// 升版本号让 activate 清掉这些残留缓存。
+const CACHE = 'aling-mobile-v7'
 const NETWORK_TIMEOUT = 2000
 const SHELL = [
   '/',
@@ -53,23 +55,6 @@ function networkFirst(request, timeout = NETWORK_TIMEOUT) {
   })
 }
 
-// GET 接口：有缓存立刻返回，页面不用等接口；后台再刷新缓存给下次用。
-// 注意用 event.waitUntil 保活，否则 respondWith 提前 resolve 后后台 fetch 可能被中断。
-function staleWhileRevalidate(event) {
-  const cached = caches.match(event.request)
-  const update = fetch(event.request)
-    .then(async (resp) => {
-      if (resp.ok) {
-        const cache = await caches.open(CACHE)
-        await cache.put(event.request, resp.clone())
-      }
-      return resp
-    })
-    .catch(() => undefined)
-  event.waitUntil(update)
-  return cached.then((resp) => resp || update.then((fresh) => fresh || Response.error()))
-}
-
 self.addEventListener('install', (event) => {
   event.waitUntil(
     (async () => {
@@ -104,14 +89,16 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url)
   if (url.origin !== self.location.origin) return
 
-  // 媒体流与认证不拦截：避免破坏 Range 请求，也不缓存登录态
+  // 媒体流不拦截：避免破坏 Range 请求。
+  // 接口一律不拦截：所有 /api/ 都经过认证，且多数返回生词、历史、收藏等私有数据，
+  // 落进 Cache Storage 会在切换用户或轮换访问码后把上一个人的数据带出来。
   if (
     url.pathname.startsWith('/media/') ||
+    url.pathname.startsWith('/api/') ||
     url.pathname === '/thumb' ||
     url.pathname === '/podcast-stream' ||
     url.pathname === '/yt-embed' ||
-    url.pathname === '/bili-stream' ||
-    url.pathname === '/api/auth'
+    url.pathname === '/bili-stream'
   ) {
     return
   }
@@ -121,12 +108,6 @@ self.addEventListener('fetch', (event) => {
   // 带 hash 的 JS/CSS/fonts：缓存优先，命中即返回，不等网络。
   if (url.pathname.startsWith('/assets/')) {
     event.respondWith(cacheFirst(event.request))
-    return
-  }
-
-  // GET 接口：缓存优先 + 后台刷新，页面用缓存数据立刻渲染。
-  if (url.pathname.startsWith('/api/')) {
-    event.respondWith(staleWhileRevalidate(event))
     return
   }
 
