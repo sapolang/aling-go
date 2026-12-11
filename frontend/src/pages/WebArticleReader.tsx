@@ -216,7 +216,7 @@ export default function WebArticleReader() {
     currentIndex: listener.index,
     enabled: stage === 'listen',
   })
-  const { index, sentenceIndex, seek } = player
+  const { index, seek } = player
 
   const switchStage = (nextStage: 'read' | 'listen') => {
     if (nextStage === stage) return
