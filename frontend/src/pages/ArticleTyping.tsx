@@ -5,7 +5,7 @@ import { useWordStore } from '@/stores/wordStore'
 import { Card } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { showToast } from '@/components/feedback'
-import { Speaker, ArrowLeft, Pencil, Eye, Check, Highlighter } from 'lucide-react'
+import { Speaker, ArrowLeft, Highlighter } from 'lucide-react'
 import WordHoverCard from '@/components/WordHoverCard'
 import WordLookupModal from '@/components/WordLookupModal'
 import { speak } from '@/lib/tts'
@@ -112,9 +112,6 @@ export default function ArticleTypingPage() {
   const [showHint, setShowHint] = useState(false)
   const [hintWord, setHintWord] = useState('')
   const [showResult, setShowResult] = useState(false)
-  const [dictationResults, setDictationResults] = useState<
-    { word: string; typed: string; correct: boolean }[]
-  >([])
   // 悬停查词 / 完整查词弹窗状态（模式照抄 Player 页）
   const [hover, setHover] = useState<{ word: string; sentence: string; anchor: DOMRect } | null>(
     null,
@@ -440,7 +437,6 @@ export default function ArticleTypingPage() {
     setFinished(false)
     setElapsed(0)
     setShowResult(false)
-    setDictationResults([])
     abortedRef.current = false
   }
 

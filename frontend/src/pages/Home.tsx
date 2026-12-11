@@ -888,7 +888,6 @@ export default function HomePage() {
                 folder={folder}
                 editing={store.editing}
                 selected={store.selectedPaths.has(folder.id)}
-                onToggle={() => store.toggleSelect(folder.id)}
                 onClick={() =>
                   store.editing ? store.toggleSelect(folder.id) : handleEnterFolder(folder)
                 }
@@ -902,7 +901,6 @@ export default function HomePage() {
                 lastPosition={progressByPath[file.path] ?? file.lastPosition ?? 0}
                 editing={store.editing}
                 selected={store.selectedPaths.has(file.path)}
-                onToggle={() => store.toggleSelect(file.path)}
                 onClick={() =>
                   store.editing ? store.toggleSelect(file.path) : handleOpenFile(file)
                 }
@@ -1245,14 +1243,12 @@ function ListFolderRow({
   folder,
   editing,
   selected,
-  onToggle,
   onClick,
   onContextMenu,
 }: {
   folder: Folder
   editing: boolean
   selected: boolean
-  onToggle: () => void
   onClick: () => void
   onContextMenu: (x: number, y: number) => void
 }) {
@@ -1263,10 +1259,6 @@ function ListFolderRow({
       return
     }
     onClick()
-  }
-  const handleMoreClick = (e: React.MouseEvent) => {
-    e.stopPropagation()
-    onContextMenu(e.clientX, e.clientY)
   }
   return (
     <div
@@ -1300,7 +1292,6 @@ function ListFileRow({
   lastPosition,
   editing,
   selected,
-  onToggle,
   onClick,
   onContextMenu,
 }: {
@@ -1308,7 +1299,6 @@ function ListFileRow({
   lastPosition: number
   editing: boolean
   selected: boolean
-  onToggle: () => void
   onClick: () => void
   onContextMenu: (x: number, y: number) => void
 }) {
@@ -1320,10 +1310,6 @@ function ListFileRow({
       return
     }
     onClick()
-  }
-  const handleMoreClick = (e: React.MouseEvent) => {
-    e.stopPropagation()
-    onContextMenu(e.clientX, e.clientY)
   }
   return (
     <div
