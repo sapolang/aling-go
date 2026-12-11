@@ -95,15 +95,6 @@ export interface DictBook {
   count: number
 }
 
-export interface DictEntry {
-  word: string
-  phonetic: string
-  translation: string
-  definition: string
-  pos: string
-  tag: string
-}
-
 // 新概念文章：分类（新概念一～四册）与文章列表/详情。
 export interface ArticleCategory {
   id: number
@@ -219,6 +210,31 @@ export function clearStoredCode(): void {
   }
 }
 
+// 访问码失效或退出时清掉旧版 SW 落盘的私有接口缓存，
+// 避免下一个用户在同一设备上读到上一个人的数据。只删 /api/ 条目，
+// 保留外壳缓存，登出后离线仍能打开页面。
+export async function clearAppCache(): Promise<void> {
+  if (!('caches' in window)) return
+  try {
+    const keys = await caches.keys()
+    await Promise.all(
+      keys
+        .filter((key) => key.startsWith('aling-mobile-'))
+        .map(async (key) => {
+          const cache = await caches.open(key)
+          const requests = await cache.keys()
+          await Promise.all(
+            requests
+              .filter((req) => new URL(req.url).pathname.startsWith('/api/'))
+              .map((req) => cache.delete(req)),
+          )
+        }),
+    )
+  } catch {
+    // 隐私模式或不支持 Cache Storage 时忽略
+  }
+}
+
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
   const resp = await fetch(path, {
     credentials: 'include',
@@ -226,6 +242,7 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
   })
   if (resp.status === 401) {
     unauthorizedHandler?.()
+    void clearAppCache()
     throw new Error('需要访问码')
   }
   if (!resp.ok) {
@@ -255,7 +272,7 @@ export async function authenticate(code: string): Promise<void> {
   storeCode(code)
 }
 
-// logout 清除服务端 HttpOnly Cookie；即使 token 已过期也允许调用。
+// logout 清除服务端 HttpOnly Cookie 与应用缓存；即使 token 已过期也允许调用。
 // 网络失败由调用方忽略，本地状态仍要清除。
 export async function logout(): Promise<void> {
   try {
@@ -263,6 +280,7 @@ export async function logout(): Promise<void> {
   } catch {
     // 忽略网络错误
   }
+  await clearAppCache()
 }
 
 export function mediaURL(path: string): string {
