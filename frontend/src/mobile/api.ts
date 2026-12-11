@@ -259,6 +259,16 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
   return (await resp.json()) as T
 }
 
+// fetchAuthRequired 探测服务端是否需要访问码。访问码留空时为 false，
+// 手机端据此直接进入，无需弹出访问码输入页。该请求不经过 request()，
+// 避免无 Cookie 时的 401 触发全局未授权处理器。
+export async function fetchAuthRequired(): Promise<boolean> {
+  const resp = await fetch('/api/auth/status', { credentials: 'include' })
+  if (!resp.ok) throw new Error('无法获取认证状态')
+  const body = (await resp.json()) as { authRequired?: boolean }
+  return body.authRequired !== false
+}
+
 export async function authenticate(code: string): Promise<void> {
   const body = JSON.stringify({ [CODE_PARAM]: code })
   await fetch('/api/auth', {
