@@ -29,36 +29,7 @@ import {
 import { confirmDialog, showToast } from '@/components/feedback'
 import { LoadingState, ErrorState } from '@/components/AsyncState'
 import type { SubtitleItem } from '@/types/api'
-
-interface FavoriteClip {
-  id: number
-  filePath: string
-  fileName: string
-  startTime: number
-  endTime: number
-  text: string
-  tagId: number
-  tagName: string
-  word: string
-  reviewCount: number
-  lastReviewedAt: string
-  nextReview: string
-  createdAt: string
-}
-
-interface FavoriteTag {
-  id: number
-  name: string
-}
-
-const formatDate = (s: string) => (s ? s.split(' ')[0] : '')
-
-const localDateStr = () => {
-  const d = new Date()
-  const m = `${d.getMonth() + 1}`.padStart(2, '0')
-  const day = `${d.getDate()}`.padStart(2, '0')
-  return `${d.getFullYear()}-${m}-${day}`
-}
+import { type FavoriteClip, type FavoriteTag, formatDate, localDateStr } from './favorites/types'
 
 export default function FavoritesPage() {
   const navigate = useNavigate()
