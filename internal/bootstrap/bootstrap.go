@@ -30,6 +30,9 @@ const (
 	appDataDirName = "com.aling-go"
 	// legacyAppDataDirName 是旧版本使用的数据目录，首次启动时整体改名迁移
 	legacyAppDataDirName = "aling-go"
+	// dataDirNameEnv 覆盖数据目录名。dev 用它隔离出独立目录，避免与打包版
+	// 共用数据、卸载打包版时被一起清掉。
+	dataDirNameEnv = "ALING_DATA_DIR"
 )
 
 // Config 是启动应用所需的外部输入（来自根包的 embed 与 ldflags）。
@@ -69,7 +72,16 @@ func DataDir() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return resolveDataDir(configDir), nil
+	return effectiveDataDir(configDir), nil
+}
+
+// effectiveDataDir 在设置了 ALING_DATA_DIR 时使用该目录名（dev 隔离），
+// 且不触发旧目录迁移，避免把正式数据搬进开发目录。
+func effectiveDataDir(configDir string) string {
+	if name := os.Getenv(dataDirNameEnv); name != "" {
+		return filepath.Join(configDir, name)
+	}
+	return resolveDataDir(configDir)
 }
 
 // resolveDataDir 返回应用数据目录。升级用户首次启动时把旧的 aling-go 目录

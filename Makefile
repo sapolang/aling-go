@@ -14,8 +14,9 @@ ZIP_FILE = bin/$(APP_NAME)-$(VERSION)-darwin-$(ARCH).zip
 # Windows:         make exe           → .exe + 安装程序
 # 完整发布:        make dist          → .app + 嵌入侧车
 
+# dev 用独立数据目录，避免与打包版共用；卸载打包版时不会清掉开发数据
 dev:
-	wails3 dev
+	ALING_DATA_DIR=aling-go-dev wails3 dev
 
 build:
 	wails3 build
