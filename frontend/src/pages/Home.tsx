@@ -1,11 +1,12 @@
-import { useEffect, useState, useRef, useCallback, useMemo } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { useLibraryStore, type LibraryFile, type Folder } from '@/stores/libraryStore'
+import { useLibraryStore, type Folder } from '@/stores/libraryStore'
 import { useWordStore } from '@/stores/wordStore'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Card } from '@/components/ui/card'
 import { LoadingState, ErrorState } from '@/components/AsyncState'
+import { GridFolderCard, GridFileCard, ListFolderRow, ListFileRow } from './home/LibraryCards'
+import { useLibraryView } from './home/useLibraryView'
 import {
   Dialog,
   DialogContent,
@@ -13,10 +14,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
-import { showToast, confirmDialog } from '@/components/feedback'
-import { looksLikeMediaLink, openResolvedMedia, extractFirstURL } from '@/utils/mediaLink'
-import { openLocalMedia } from '@/lib/openMedia'
-import { formatClockTime as formatTime } from '@/lib/subtitles'
+import { looksLikeMediaLink } from '@/utils/mediaLink'
+import { useLibraryActions } from './home/useLibraryActions'
 import {
   FileUp,
   Pencil,
@@ -29,44 +28,18 @@ import {
   Music,
   FileText,
   Folder as FolderIcon,
+  Globe,
   CheckSquare,
   Square,
   ArrowLeft,
   ChevronRight,
   Home,
   FolderOutput,
-  MoreHorizontal,
   Search,
   X,
   UploadCloud,
-  History,
   Link2,
-  Globe,
 } from 'lucide-react'
-
-interface ImportResultLike {
-  imported?: number
-  skipped?: number
-  dropped?: number
-}
-
-function notifyImportResult(result: ImportResultLike) {
-  const imported = result.imported || 0
-  const skipped = result.skipped || 0
-  const dropped = result.dropped || 0
-  const parts: string[] = []
-  if (imported > 0) parts.push(`导入成功 ${imported} 个`)
-  if (skipped > 0) parts.push(`跳过 ${skipped} 个（已存在或不支持）`)
-  if (dropped > 0) parts.push(`已达上限，丢弃 ${dropped} 个`)
-  const msg = parts.join('，')
-  if (imported > 0) {
-    showToast(msg, 'success')
-  } else if (dropped > 0) {
-    showToast(msg, 'warning')
-  } else {
-    showToast('所选文件均已导入过或不支持', 'warning')
-  }
-}
 
 const CATEGORIES = [
   { key: 'all' as const, label: '全部' },
@@ -77,343 +50,58 @@ const CATEGORIES = [
   { key: 'web' as const, label: '网页', icon: Globe },
 ]
 
-const TYPE_ICON: Record<string, typeof FileText> = {
-  video: Film,
-  audio: Music,
-  pdf: FileText,
-  web: Globe,
-}
-
-interface ContextMenuState {
-  visible: boolean
-  x: number
-  y: number
-  itemPath: string
-  isFolder: boolean
-}
-
 export default function HomePage() {
   const store = useLibraryStore()
   const reviewCount = useWordStore((s) => s.reviewTotal)
   const navigate = useNavigate()
-  const [showNewFolder, setShowNewFolder] = useState(false)
-  const [newFolderName, setNewFolderName] = useState('')
-  const [showMoveMenu, setShowMoveMenu] = useState(false)
-  const [contextMoveOpen, setContextMoveOpen] = useState(false)
-  const [sortOpen, setSortOpen] = useState(false)
-  const [contextMenu, setContextMenu] = useState<ContextMenuState>({
-    visible: false,
-    x: 0,
-    y: 0,
-    itemPath: '',
-    isFolder: false,
-  })
-  // 打开链接弹窗（全局 Ctrl/Cmd+V 可直接识别播放）
-  const [linkOpen, setLinkOpen] = useState(false)
-  const [linkInput, setLinkInput] = useState('')
-  const [resolving, setResolving] = useState(false)
-  const [renameDialog, setRenameDialog] = useState<{
-    visible: boolean
-    name: string
-    itemPath: string
-    isFolder: boolean
-  }>({
-    visible: false,
-    name: '',
-    itemPath: '',
-    isFolder: false,
-  })
 
-  useEffect(() => {
-    store.load()
-  }, [])
+  const {
+    debouncedSearch,
+    mediaPort,
+    progressByPath,
+    currentFolder,
+    visibleFolders,
+    visibleFiles,
+    folderFileCounts,
+    breadcrumbPath,
+    isAllSelected,
+  } = useLibraryView(store)
 
-  // store 是搜索词的唯一状态源，输入框直接读写 store；仅列表过滤使用 120ms 防抖副本，避免逐键触发全量计算
-  const [debouncedSearch, setDebouncedSearch] = useState(store.searchQuery)
-  useEffect(() => {
-    if (debouncedSearch === store.searchQuery) return
-    const timer = setTimeout(() => setDebouncedSearch(store.searchQuery), 120)
-    return () => clearTimeout(timer)
-  }, [store.searchQuery, debouncedSearch])
-
-  // 视频封面通过本地媒体服务按需截帧，首次加载后由磁盘缓存与 HTTP 缓存复用
-  const [mediaPort, setMediaPort] = useState(0)
-  useEffect(() => {
-    window.api
-      .getMediaPort()
-      .then(setMediaPort)
-      .catch(() => {})
-  }, [])
-
-  // 播放进度以播放历史为唯一来源，mediaKey 对本地文件即绝对路径
-  const [progressByPath, setProgressByPath] = useState<Record<string, number>>({})
-  useEffect(() => {
-    window.api
-      .historyList('', 500, 0)
-      .then((list) => {
-        const map: Record<string, number> = {}
-        for (const e of list) {
-          if (e.position > 0) map[e.mediaKey] = e.position
-        }
-        setProgressByPath(map)
-      })
-      .catch(() => {})
-  }, [store.files])
-
-  // Cmd/Ctrl + L 打开链接输入框
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'l') {
-        e.preventDefault()
-        setLinkOpen(true)
-      }
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [])
-
-  const closeContextMenu = useCallback(() => {
-    setContextMenu((p) => ({ ...p, visible: false }))
-    setContextMoveOpen(false)
-  }, [])
-
-  const openContextMenu = useCallback(
-    (x: number, y: number, itemPath: string, isFolder: boolean) => {
-      setContextMenu({ visible: true, x, y, itemPath, isFolder })
-    },
-    [],
-  )
-
-  const handleImport = useCallback(async () => {
-    const { category, currentFolderId, load } = useLibraryStore.getState()
-    const result = await window.api.libraryImport(category, currentFolderId || '')
-    if (result.imported === 0 && result.skipped === 0 && (result.dropped || 0) === 0) return
-    await load()
-    notifyImportResult(result)
-  }, [])
-
-  const handleDropImport = useCallback(async (paths: string[]) => {
-    try {
-      const { currentFolderId, load } = useLibraryStore.getState()
-      const result = await window.api.libraryImportPaths(paths, currentFolderId || '')
-      await load()
-      notifyImportResult(result)
-    } catch (err) {
-      console.error('[DropImport] ERROR:', err)
-      showToast('导入失败', 'error')
-    }
-  }, [])
-
-  const [dragActive, setDragActive] = useState(false)
-
-  useEffect(() => {
-    let counter = 0
-    const hasFiles = (e: DragEvent) => Array.from(e.dataTransfer?.types ?? []).includes('Files')
-
-    const onDragEnter = (e: DragEvent) => {
-      if (!hasFiles(e)) return
-      e.preventDefault()
-      counter++
-      setDragActive(true)
-    }
-    const onDragOver = (e: DragEvent) => {
-      if (!hasFiles(e)) return
-      e.preventDefault()
-      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy'
-    }
-    const onDragLeave = (e: DragEvent) => {
-      if (!hasFiles(e)) return
-      counter--
-      if (counter <= 0) {
-        counter = 0
-        setDragActive(false)
-      }
-    }
-    const onDrop = (e: DragEvent) => {
-      if (!hasFiles(e)) return
-      e.preventDefault()
-      counter = 0
-      setDragActive(false)
-      const files = Array.from(e.dataTransfer?.files ?? [])
-      const paths = files
-        .map((f) => (f as unknown as { path?: string }).path || '')
-        .filter((p) => p.length > 0)
-      if (paths.length > 0) {
-        handleDropImport(paths)
-      } else {
-        showToast('当前环境无法读取拖入文件的路径，请在弹出的窗口中选择文件导入', 'info')
-        handleImport()
-      }
-    }
-    window.addEventListener('dragenter', onDragEnter)
-    window.addEventListener('dragover', onDragOver)
-    window.addEventListener('dragleave', onDragLeave)
-    window.addEventListener('drop', onDrop)
-    return () => {
-      window.removeEventListener('dragenter', onDragEnter)
-      window.removeEventListener('dragover', onDragOver)
-      window.removeEventListener('dragleave', onDragLeave)
-      window.removeEventListener('drop', onDrop)
-    }
-  }, [handleDropImport, handleImport])
-
-  const handleDelete = async (paths?: string[]) => {
-    const itemsToDelete = paths || Array.from(store.selectedPaths)
-    if (itemsToDelete.length === 0) return
-
-    const folderIds: string[] = []
-    const filePaths: string[] = []
-    const allFolders = new Set(store.folders.map((f) => f.id))
-    itemsToDelete.forEach((p) => {
-      if (allFolders.has(p)) folderIds.push(p)
-      else filePaths.push(p)
-    })
-
-    const ok = await confirmDialog({
-      title: `删除 ${itemsToDelete.length} 项？`,
-      description:
-        folderIds.length > 0
-          ? '仅从媒体库移除，不会删除磁盘上的原文件。文件夹内的文件将移到未归类。'
-          : '仅从媒体库移除，不会删除磁盘上的原文件。',
-      confirmText: '删除',
-      destructive: true,
-    })
-    if (!ok) return
-
-    try {
-      if (filePaths.length > 0) await window.api.libraryRemove(filePaths)
-      for (const id of folderIds) {
-        await window.api.folderDelete(id)
-      }
-      await store.load()
-      store.clearSelection()
-      closeContextMenu()
-      showToast(`已从媒体库移除 ${itemsToDelete.length} 项`, 'success')
-    } catch (err) {
-      console.error('[Delete] ERROR:', err)
-      showToast('删除失败', 'error')
-    }
-  }
-
-  const handleContextDelete = () => {
-    handleDelete([contextMenu.itemPath])
-  }
-
-  const handleRenameSubmit = async () => {
-    if (!renameDialog.name.trim()) return
-    if (renameDialog.isFolder) {
-      await window.api.folderRename(renameDialog.itemPath, renameDialog.name.trim())
-    } else {
-      await window.api.libraryRename(renameDialog.itemPath, renameDialog.name.trim())
-    }
-    await store.load()
-    setRenameDialog({ visible: false, name: '', itemPath: '', isFolder: false })
-    closeContextMenu()
-    showToast('重命名成功', 'success')
-  }
-
-  const handleMove = async (folderId: string) => {
-    const paths = contextMenu.visible ? [contextMenu.itemPath] : Array.from(store.selectedPaths)
-    if (paths.length === 0) return
-    await window.api.libraryMove(paths, folderId)
-    await store.load()
-    store.clearSelection()
-    setShowMoveMenu(false)
-    closeContextMenu()
-  }
-
-  const handleCreateFolder = async () => {
-    if (!newFolderName.trim()) return
-    try {
-      await window.api.folderCreate(newFolderName.trim(), store.currentFolderId || '')
-      await store.load()
-      setNewFolderName('')
-      setShowNewFolder(false)
-      showToast('文件夹已创建', 'success')
-    } catch (err) {
-      console.error('[CreateFolder] ERROR:', err)
-      showToast('创建文件夹失败', 'error')
-    }
-  }
-
-  const handleOpenFile = async (file: LibraryFile) => {
-    if (file.type === 'pdf') {
-      // PDF 不再交给系统阅读器，直接进入逐句 TTS 精听页
-      navigate('/pdf-listen', { state: { path: file.path, name: file.name } })
-      return
-    }
-    if (file.type === 'web') {
-      // 网页文章已保存为本地文件，直接打开，无需重新联网
-      navigate('/web-article', { state: { path: file.path, title: file.name } })
-      return
-    }
-    // 记录来源页面，播放页的返回按钮回到这里而不是固定回文件库
-    navigate('/player', { state: { from: '/' } })
-    // 与播放页共用同一打开入口：波形与字幕缓存
-    await openLocalMedia(file.path)
-  }
+  const {
+    showNewFolder,
+    setShowNewFolder,
+    newFolderName,
+    setNewFolderName,
+    showMoveMenu,
+    setShowMoveMenu,
+    contextMoveOpen,
+    setContextMoveOpen,
+    sortOpen,
+    setSortOpen,
+    contextMenu,
+    linkOpen,
+    setLinkOpen,
+    linkInput,
+    setLinkInput,
+    resolving,
+    renameDialog,
+    setRenameDialog,
+    dragActive,
+    closeContextMenu,
+    openContextMenu,
+    handleImport,
+    handleDelete,
+    handleContextDelete,
+    handleRenameSubmit,
+    handleMove,
+    handleCreateFolder,
+    handleOpenFile,
+    handleOpenLink,
+    handleSelectAll,
+  } = useLibraryActions(store, navigate, visibleFolders, visibleFiles, isAllSelected)
 
   const handleEnterFolder = (folder: Folder) => {
     store.setCurrentFolder(folder.id)
-  }
-
-  const handleOpenLink = async (raw?: string) => {
-    const target = (raw ?? linkInput).trim()
-    if (!target || resolving) return
-    // 非视频链接（博客、文章等网页）进入应用内精读页
-    if (!looksLikeMediaLink(target)) {
-      const webURL = extractFirstURL(target)
-      if (!webURL) {
-        showToast('没有识别到有效的网页链接', 'error')
-        return
-      }
-      setLinkOpen(false)
-      setLinkInput('')
-      try {
-        const saved = await window.api.webArticleSave(webURL)
-        if (!saved.ok) {
-          showToast(saved.error || '保存网页失败', 'error')
-          return
-        }
-        navigate('/web-article', {
-          state: { path: saved.path, title: saved.title, url: saved.sourceUrl },
-        })
-      } catch {
-        showToast('保存网页失败，请检查网络后重试', 'error')
-      }
-      return
-    }
-    setResolving(true)
-    try {
-      const res = await window.api.resolveMediaURL(target)
-      if (res.needSubscribe) {
-        const ok = await confirmDialog({
-          title: '这是一个频道链接',
-          description: '频道链接不能直接播放。是否前往播客页订阅该频道？',
-          confirmText: '去订阅',
-          cancelText: '取消',
-        })
-        if (!ok) return
-        setLinkOpen(false)
-        setLinkInput('')
-        navigate('/podcast', { state: { feedUrl: res.feedUrl, platformUrl: target } })
-        return
-      }
-      if (!res.ok) {
-        showToast(res.error || '无法播放该链接', 'error')
-        return
-      }
-      if (!openResolvedMedia(res, navigate, '/')) {
-        showToast(res.error || '暂不支持该链接', 'error')
-        return
-      }
-      setLinkOpen(false)
-      setLinkInput('')
-    } catch {
-      showToast('解析链接失败，请检查网络后重试', 'error')
-    } finally {
-      setResolving(false)
-    }
   }
 
   const sortOptions: { key: typeof store.sortBy; label: string }[] = [
@@ -422,103 +110,7 @@ export default function HomePage() {
     { key: 'type', label: '类型' },
   ]
 
-  const currentFolder = useMemo(
-    () =>
-      store.currentFolderId
-        ? (store.folders.find((f) => f.id === store.currentFolderId) ?? null)
-        : null,
-    [store.folders, store.currentFolderId],
-  )
-
   const searchQuery = debouncedSearch.trim().toLowerCase()
-
-  const visibleFolders = useMemo(() => {
-    const matchQuery = (name: string) =>
-      searchQuery === '' || name.toLowerCase().includes(searchQuery)
-    return store.folders.filter((f) => {
-      if (!matchQuery(f.name)) return false
-      if (currentFolder) return f.parentId === currentFolder.id
-      if (store.category === 'folder') return !f.parentId
-      if (store.category === 'all') return !f.parentId
-      return false
-    })
-  }, [store.folders, store.category, currentFolder, searchQuery])
-
-  const visibleFiles = useMemo(() => {
-    const matchQuery = (name: string) =>
-      searchQuery === '' || name.toLowerCase().includes(searchQuery)
-    const sortFn = (a: LibraryFile, b: LibraryFile) => {
-      if (store.sortBy === 'name') return a.name.localeCompare(b.name)
-      if (store.sortBy === 'type')
-        return a.type.localeCompare(b.type) || a.name.localeCompare(b.name)
-      return b.addedAt.localeCompare(a.addedAt)
-    }
-    return store.files
-      .filter((f) => {
-        if (!matchQuery(f.name)) return false
-        if (currentFolder && f.folderId !== currentFolder.id) return false
-        if (!currentFolder && f.folderId) return false
-        if (store.category === 'folder') return false
-        if (store.category === 'all') return true
-        return f.type === store.category
-      })
-      .sort(sortFn)
-  }, [store.files, store.category, store.sortBy, currentFolder, searchQuery])
-
-  // 一次性预计算每个文件夹（含子文件夹）的文件数，避免渲染时逐个递归遍历
-  const folderFileCounts = useMemo(() => {
-    const directCounts = new Map<string, number>()
-    for (const f of store.files) {
-      if (!f.folderId) continue
-      directCounts.set(f.folderId, (directCounts.get(f.folderId) ?? 0) + 1)
-    }
-    const childrenByParent = new Map<string, string[]>()
-    for (const folder of store.folders) {
-      if (!folder.parentId) continue
-      const siblings = childrenByParent.get(folder.parentId)
-      if (siblings) siblings.push(folder.id)
-      else childrenByParent.set(folder.parentId, [folder.id])
-    }
-    const counts = new Map<string, number>()
-    const countFolder = (folderId: string): number => {
-      const cached = counts.get(folderId)
-      if (cached !== undefined) return cached
-      let total = directCounts.get(folderId) ?? 0
-      for (const childId of childrenByParent.get(folderId) ?? []) total += countFolder(childId)
-      counts.set(folderId, total)
-      return total
-    }
-    for (const folder of store.folders) countFolder(folder.id)
-    return counts
-  }, [store.files, store.folders])
-
-  const breadcrumbPath = useMemo(() => {
-    const parts: Folder[] = []
-    const byId = new Map(store.folders.map((f) => [f.id, f]))
-    let cur = store.currentFolderId ? byId.get(store.currentFolderId) : undefined
-    while (cur) {
-      parts.unshift(cur)
-      cur = cur.parentId ? byId.get(cur.parentId) : undefined
-    }
-    return parts
-  }, [store.folders, store.currentFolderId])
-
-  const totalVisible = visibleFolders.length + visibleFiles.length
-  const isAllSelected =
-    totalVisible > 0 &&
-    visibleFolders.every((f) => store.selectedPaths.has(f.id)) &&
-    visibleFiles.every((f) => store.selectedPaths.has(f.path))
-
-  const handleSelectAll = () => {
-    if (isAllSelected) {
-      store.clearSelection()
-    } else {
-      store.selectAll(
-        visibleFolders.map((f) => f.id),
-        visibleFiles.map((f) => f.path),
-      )
-    }
-  }
 
   const handleExitFolder = () => {
     store.setCurrentFolder(currentFolder?.parentId || null)
@@ -1021,322 +613,6 @@ export default function HomePage() {
           </div>
         </>
       )}
-    </div>
-  )
-}
-
-function useLongPress(onLongPress: (x: number, y: number) => void, ms = 500) {
-  const timerRef = useRef<ReturnType<typeof setTimeout>>()
-  const longPressTriggered = useRef(false)
-  const moved = useRef(false)
-
-  const onTouchStart = useCallback(
-    (e: React.TouchEvent) => {
-      longPressTriggered.current = false
-      moved.current = false
-      const touch = e.touches[0]
-      timerRef.current = setTimeout(() => {
-        longPressTriggered.current = true
-        onLongPress(touch.clientX, touch.clientY)
-      }, ms)
-    },
-    [onLongPress, ms],
-  )
-
-  const onTouchMove = useCallback(() => {
-    moved.current = true
-    if (timerRef.current) {
-      clearTimeout(timerRef.current)
-      timerRef.current = undefined
-    }
-  }, [])
-
-  const onTouchEnd = useCallback(() => {
-    if (timerRef.current) {
-      clearTimeout(timerRef.current)
-      timerRef.current = undefined
-    }
-  }, [])
-
-  const onContextMenu = useCallback(
-    (e: React.MouseEvent) => {
-      e.preventDefault()
-      onLongPress(e.clientX, e.clientY)
-    },
-    [onLongPress],
-  )
-
-  return { onTouchStart, onTouchMove, onTouchEnd, onContextMenu, longPressTriggered, moved }
-}
-
-function GridFolderCard({
-  folder,
-  fileCount,
-  editing,
-  selected,
-  onToggle,
-  onClick,
-  onContextMenu,
-}: {
-  folder: Folder
-  fileCount: number
-  editing: boolean
-  selected: boolean
-  onToggle: () => void
-  onClick: () => void
-  onContextMenu: (x: number, y: number) => void
-}) {
-  const longPress = useLongPress(onContextMenu)
-  const handleClick = () => {
-    if (longPress.longPressTriggered.current) {
-      longPress.longPressTriggered.current = false
-      return
-    }
-    onClick()
-  }
-  const handleMoreClick = (e: React.MouseEvent) => {
-    e.stopPropagation()
-    onContextMenu(e.clientX, e.clientY)
-  }
-  return (
-    <div
-      className={`group relative rounded-lg border bg-card hover:bg-accent/50 transition-colors cursor-pointer ${selected ? 'ring-2 ring-primary' : ''}`}
-      onClick={handleClick}
-      onContextMenu={longPress.onContextMenu}
-      onTouchStart={longPress.onTouchStart}
-      onTouchMove={longPress.onTouchMove}
-      onTouchEnd={longPress.onTouchEnd}
-    >
-      {editing && (
-        <button
-          className="absolute top-2 left-2 z-10"
-          onClick={(e) => {
-            e.stopPropagation()
-            onToggle()
-          }}
-        >
-          {selected ? (
-            <CheckSquare className="h-5 w-5 text-primary" />
-          ) : (
-            <Square className="h-5 w-5 text-muted-foreground" />
-          )}
-        </button>
-      )}
-      <button
-        className="absolute top-2 right-2 z-10 opacity-0 group-hover:opacity-100 transition-opacity"
-        onClick={handleMoreClick}
-      >
-        <MoreHorizontal className="h-4 w-4 text-muted-foreground" />
-      </button>
-      <div className="flex flex-col items-center justify-center h-28">
-        <FolderIcon className="h-12 w-12 text-yellow-500" />
-        <p className="text-sm font-medium mt-1 truncate px-2 max-w-full">{folder.name}</p>
-        <p className="text-xs text-muted-foreground">{fileCount} 个文件</p>
-      </div>
-    </div>
-  )
-}
-
-function GridFileCard({
-  file,
-  lastPosition,
-  thumbUrl,
-  editing,
-  selected,
-  onToggle,
-  onClick,
-  onContextMenu,
-}: {
-  file: LibraryFile
-  lastPosition: number
-  thumbUrl: string
-  editing: boolean
-  selected: boolean
-  onToggle: () => void
-  onClick: () => void
-  onContextMenu: (x: number, y: number) => void
-}) {
-  const Icon = TYPE_ICON[file.type] || FileText
-  // 截帧失败（不支持解码、文件已删除等）时退回类型图标，避免出现破图；
-  // 记录失败的具体 URL，文件变化后自动恢复尝试
-  const [failedThumbUrl, setFailedThumbUrl] = useState('')
-  const showThumb = file.type === 'video' && thumbUrl !== '' && failedThumbUrl !== thumbUrl
-  const longPress = useLongPress(onContextMenu)
-  const handleClick = () => {
-    if (longPress.longPressTriggered.current) {
-      longPress.longPressTriggered.current = false
-      return
-    }
-    onClick()
-  }
-  const handleMoreClick = (e: React.MouseEvent) => {
-    e.stopPropagation()
-    onContextMenu(e.clientX, e.clientY)
-  }
-  return (
-    <div
-      className={`group relative rounded-lg border bg-card hover:bg-accent/50 transition-colors cursor-pointer ${selected ? 'ring-2 ring-primary' : ''}`}
-      onClick={handleClick}
-      onContextMenu={longPress.onContextMenu}
-      onTouchStart={longPress.onTouchStart}
-      onTouchMove={longPress.onTouchMove}
-      onTouchEnd={longPress.onTouchEnd}
-    >
-      {editing && (
-        <button
-          className="absolute top-2 left-2 z-10"
-          onClick={(e) => {
-            e.stopPropagation()
-            onToggle()
-          }}
-        >
-          {selected ? (
-            <CheckSquare className="h-5 w-5 text-primary" />
-          ) : (
-            <Square className="h-5 w-5 text-muted-foreground" />
-          )}
-        </button>
-      )}
-      <button
-        className="absolute top-2 right-2 z-10 opacity-0 group-hover:opacity-100 transition-opacity"
-        onClick={handleMoreClick}
-      >
-        <MoreHorizontal className="h-4 w-4 text-muted-foreground" />
-      </button>
-      <div className="flex flex-col items-center justify-center h-28 overflow-hidden">
-        {showThumb ? (
-          <img
-            src={thumbUrl}
-            alt=""
-            loading="lazy"
-            decoding="async"
-            className="h-full w-full object-cover"
-            onError={() => setFailedThumbUrl(thumbUrl)}
-          />
-        ) : file.type === 'video' || file.type === 'audio' ? (
-          <div
-            className={`w-full flex items-center justify-center ${file.type === 'audio' ? 'bg-blue-50 dark:bg-blue-950/30' : 'bg-purple-50 dark:bg-purple-950/30'}`}
-            style={{ height: '100%' }}
-          >
-            <Icon className="h-10 w-10 text-muted-foreground" />
-          </div>
-        ) : (
-          <div className="flex flex-col items-center justify-center h-full">
-            <Icon className="h-10 w-10 text-muted-foreground" />
-          </div>
-        )}
-      </div>
-      <div className="p-2 border-t">
-        <p className="text-xs truncate">{file.name}</p>
-        {lastPosition > 0 && (
-          <p className="text-[11px] text-muted-foreground mt-0.5 flex items-center gap-1">
-            <History className="h-2.5 w-2.5 shrink-0" />
-            上次播放到 {formatTime(lastPosition)}
-          </p>
-        )}
-      </div>
-    </div>
-  )
-}
-
-function ListFolderRow({
-  folder,
-  editing,
-  selected,
-  onClick,
-  onContextMenu,
-}: {
-  folder: Folder
-  editing: boolean
-  selected: boolean
-  onClick: () => void
-  onContextMenu: (x: number, y: number) => void
-}) {
-  const longPress = useLongPress(onContextMenu)
-  const handleClick = () => {
-    if (longPress.longPressTriggered.current) {
-      longPress.longPressTriggered.current = false
-      return
-    }
-    onClick()
-  }
-  return (
-    <div
-      className={`grid grid-cols-12 gap-2 px-4 py-2.5 items-center hover:bg-accent/50 cursor-pointer text-sm ${selected ? 'bg-primary/5' : ''}`}
-      onClick={handleClick}
-      onContextMenu={longPress.onContextMenu}
-      onTouchStart={longPress.onTouchStart}
-      onTouchMove={longPress.onTouchMove}
-      onTouchEnd={longPress.onTouchEnd}
-    >
-      <div className="col-span-6 sm:col-span-5 flex items-center gap-2">
-        {editing &&
-          (selected ? (
-            <CheckSquare className="h-4 w-4 text-primary" />
-          ) : (
-            <Square className="h-4 w-4 text-muted-foreground" />
-          ))}
-        <FolderIcon className="h-4 w-4 text-yellow-500 shrink-0" />
-        <span className="truncate">{folder.name}</span>
-      </div>
-      <div className="hidden sm:block sm:col-span-3 text-muted-foreground text-xs">文件夹</div>
-      <div className="col-span-6 sm:col-span-4 text-muted-foreground text-xs text-right sm:text-left">
-        {new Date(folder.createdAt).toLocaleDateString('zh-CN')}
-      </div>
-    </div>
-  )
-}
-
-function ListFileRow({
-  file,
-  lastPosition,
-  editing,
-  selected,
-  onClick,
-  onContextMenu,
-}: {
-  file: LibraryFile
-  lastPosition: number
-  editing: boolean
-  selected: boolean
-  onClick: () => void
-  onContextMenu: (x: number, y: number) => void
-}) {
-  const Icon = TYPE_ICON[file.type] || FileText
-  const longPress = useLongPress(onContextMenu)
-  const handleClick = () => {
-    if (longPress.longPressTriggered.current) {
-      longPress.longPressTriggered.current = false
-      return
-    }
-    onClick()
-  }
-  return (
-    <div
-      className={`grid grid-cols-12 gap-2 px-4 py-2.5 items-center hover:bg-accent/50 cursor-pointer text-sm ${selected ? 'bg-primary/5' : ''}`}
-      onClick={handleClick}
-      onContextMenu={longPress.onContextMenu}
-      onTouchStart={longPress.onTouchStart}
-      onTouchMove={longPress.onTouchMove}
-      onTouchEnd={longPress.onTouchEnd}
-    >
-      <div className="col-span-6 sm:col-span-5 flex items-center gap-2">
-        {editing &&
-          (selected ? (
-            <CheckSquare className="h-4 w-4 text-primary" />
-          ) : (
-            <Square className="h-4 w-4 text-muted-foreground" />
-          ))}
-        <Icon className="h-4 w-4 shrink-0 text-muted-foreground" />
-        <span className="truncate">{file.name}</span>
-      </div>
-      <div className="hidden sm:block sm:col-span-3 text-muted-foreground text-xs">
-        {file.type === 'video' ? '视频' : file.type === 'audio' ? '音频' : 'PDF'}
-        {lastPosition > 0 && <span className="ml-1">· 播至 {formatTime(lastPosition)}</span>}
-      </div>
-      <div className="col-span-6 sm:col-span-4 text-muted-foreground text-xs text-right sm:text-left">
-        {new Date(file.addedAt).toLocaleDateString('zh-CN')}
-      </div>
     </div>
   )
 }

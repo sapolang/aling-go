@@ -1,5 +1,4 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import {
   ArrowLeft,
@@ -26,7 +25,7 @@ import ArticleAIPanel, { type ArticleAIPanelTarget } from '@/components/ArticleA
 import ListeningStage from '@/components/ListeningStage'
 import { VocabExtractPanel } from '@/components/VocabExtractPanel'
 import { useListeningTranslation } from '@/hooks/useListeningTranslation'
-import { usePdfReadAloud, type ReadAloudParagraph } from '@/hooks/usePdfReadAloud'
+import { usePdfReadAloud } from '@/hooks/usePdfReadAloud'
 import { useTextWordHover } from '@/hooks/useTextWordHover'
 import { flattenSentences, firstSentenceOfParagraph, toSentenceParagraphs } from '@/lib/listenStage'
 import { TTS_VOICE_STORAGE_KEY as VOICE_STORAGE_KEY } from '@/lib/tts'
@@ -34,91 +33,16 @@ import { isSavedWord as isSavedWordShared } from '@/lib/wordMatch'
 import { useWordStore } from '@/stores/wordStore'
 import { useTtsInstallStore } from '@/stores/ttsInstallStore'
 import { useReaderStageStore } from '@/stores/readerStageStore'
-import type { EngineStatus, WebArticle, WebArticleBlock, WebArticleSentence } from '@/types/api'
+import type { EngineStatus, WebArticle } from '@/types/api'
 import './WebArticleReader.css'
-
-// 块类型 → HTML 标签。h1/h2/h3 对应文章各级标题，列表项用 p + CSS 圆点。
-const BLOCK_TAGS: Record<string, 'h1' | 'h2' | 'h3' | 'p' | 'blockquote'> = {
-  h1: 'h1',
-  h2: 'h2',
-  h3: 'h3',
-  h4: 'h3',
-  h5: 'h3',
-  h6: 'h3',
-  p: 'p',
-  blockquote: 'blockquote',
-  li: 'p',
-  pre: 'p',
-  figcaption: 'p',
-}
-
-const LOCAL_VOICES = [
-  { id: 'en_US-lessac-medium', name: 'Lessac · 美式女声（推荐）' },
-  { id: 'en_US-amy-medium', name: 'Amy · 美式女声' },
-  { id: 'en_GB-alan-medium', name: 'Alan · 英式男声' },
-]
-
-const ENGINE_LABELS: Record<string, string> = {
-  edge: '在线 Edge 语音',
-  local: '本地离线语音',
-  browser: '浏览器语音（降级）',
-}
-
-interface ArticleRouteState {
-  path?: string
-  url?: string
-  title?: string
-}
-
-// 把后端返回的块拼成朗读段落，并算出每句在整段文本中的结束位置，
-// 供 usePdfReadAloud 按字符进度把高亮映射到句。图片的空块不参与朗读。
-function toReadParagraphs(blocks: WebArticleBlock[]): ReadAloudParagraph[] {
-  return blocks
-    .filter((block) => (block.sentences?.length ?? 0) > 0)
-    .map((block, i) => {
-      const sentences = (block.sentences ?? []).map((s) => s.text)
-      let text = ''
-      const ends: number[] = []
-      for (const sentence of sentences) {
-        if (text) text += ' '
-        text += sentence
-        ends.push(text.length)
-      }
-      return { number: i + 1, page: 1, sentences, text, ends }
-    })
-}
-
-// 按行内样式片段渲染句子；每个片段内部仍交给 renderWords 支持悬停查词。
-function renderStyledSentence(
-  sentence: WebArticleSentence,
-  keyPrefix: string,
-  renderWords: (text: string, sentence: string, keyPrefix: string) => ReactNode,
-): ReactNode {
-  const runs = sentence.runs ?? []
-  if (!runs.length) {
-    return renderWords(sentence.text, sentence.text, keyPrefix)
-  }
-  return runs.map((run, i) => {
-    const key = `${keyPrefix}-run-${i}`
-    let node: ReactNode = renderWords(run.text, sentence.text, key)
-    if (run.bold) node = <strong>{node}</strong>
-    if (run.italic) node = <em>{node}</em>
-    if (run.link) {
-      node = (
-        <a
-          href={run.link}
-          target="_blank"
-          rel="noopener noreferrer"
-          title={run.link}
-          onClick={(e) => e.stopPropagation()}
-        >
-          {node}
-        </a>
-      )
-    }
-    return <Fragment key={key}>{node}</Fragment>
-  })
-}
+import {
+  BLOCK_TAGS,
+  LOCAL_VOICES,
+  ENGINE_LABELS,
+  toReadParagraphs,
+  renderStyledSentence,
+  type ArticleRouteState,
+} from './webArticle/helpers'
 
 export default function WebArticleReader() {
   const location = useLocation()
