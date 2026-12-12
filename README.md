@@ -186,6 +186,8 @@ cd frontend && npm run format:check
 
 目录名与 bundle identifier 一致，卸载工具可以正确关联到应用数据。旧版本使用的 `aling-go/` 目录会在首次启动时自动整体改名迁移。
 
+开发模式（`make dev`）使用独立的 `aling-go-dev/` 目录，与打包版完全隔离，卸载打包版不会清掉开发数据。直接运行 `wails3 dev` 时不会自动隔离，可自行设置 `ALING_DATA_DIR` 环境变量指定目录名。
+
 | 路径 | 内容 |
 |------|------|
 | `userData.db` | 生词、标签、复习进度、收藏、历史、打字记录、AI 缓存 |
