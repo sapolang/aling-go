@@ -8,6 +8,7 @@ import type {
   WhisperSegmentsEvent,
 } from '@/types/api'
 import { showToast } from '@/components/feedback'
+import { secondsToSrtTime } from '@/lib/srt'
 import { cancelSubtitleTranslation } from './subtitleTranslation'
 
 /** 媒体库同文件夹内按名称自然排序，取当前文件的下一个（自动下一集） */
@@ -252,15 +253,11 @@ export async function startTranscription(
 export async function exportSubtitles(): Promise<void> {
   const subs = usePlayerStore.getState().subtitles
   if (subs.length === 0) return
-  const toSrtTime = (s: number) => {
-    const h = Math.floor(s / 3600)
-    const m = Math.floor((s % 3600) / 60)
-    const sec = s % 60
-    const ms = Math.round((sec % 1) * 1000)
-    return `${h.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')}:${Math.floor(sec).toString().padStart(2, '0')},${ms.toString().padStart(3, '0')}`
-  }
   const srt = subs
-    .map((s, i) => `${i + 1}\n${toSrtTime(s.startTime)} --> ${toSrtTime(s.endTime)}\n${s.text}\n`)
+    .map(
+      (s, i) =>
+        `${i + 1}\n${secondsToSrtTime(s.startTime)} --> ${secondsToSrtTime(s.endTime)}\n${s.text}\n`,
+    )
     .join('\n')
   const filePath = await window.api.saveFile('subtitle.srt')
   if (filePath) await window.api.writeTextFile(filePath, srt)
