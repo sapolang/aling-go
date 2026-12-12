@@ -56,3 +56,26 @@ func TestResolveDataDirWithoutLegacyDir(t *testing.T) {
 		t.Fatalf("数据目录 = %q", got)
 	}
 }
+
+func TestEffectiveDataDirEnvOverrideSkipsMigration(t *testing.T) {
+	root := t.TempDir()
+	oldDir := filepath.Join(root, legacyAppDataDirName)
+	if err := os.MkdirAll(oldDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv(dataDirNameEnv, "aling-go-dev")
+	got := effectiveDataDir(root)
+
+	want := filepath.Join(root, "aling-go-dev")
+	if got != want {
+		t.Fatalf("数据目录 = %q, want %q", got, want)
+	}
+	// 覆盖目录名时不应触发旧目录迁移
+	if _, err := os.Stat(oldDir); err != nil {
+		t.Fatalf("旧目录不应被改动: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, appDataDirName)); !os.IsNotExist(err) {
+		t.Fatal("不应创建新目录")
+	}
+}
