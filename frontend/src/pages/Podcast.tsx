@@ -304,18 +304,27 @@ export default function PodcastPage() {
       cover: ep?.image,
       sourceUrl: ep?.link,
     })
+    // 波形与字幕都是异步读取，期间用户可能已切到别的文件；
+    // setFilePath 会清空字幕/波形且 setSubtitles 不校验路径，回写前必须确认仍是当前文件。
+    const isCurrent = () => usePlayerStore.getState().filePath === path
     await window.api.recentAdd(path)
+    // recentAdd 未返回期间也可能已切换文件，后续打开播放器/加载波形一律不再执行，
+    // 否则会把新文件的 waveformLoading 置为 true 却没有对应回调清掉。
+    if (!isCurrent()) return
     openPlayer()
     player.setWaveformLoading(true)
     window.api
       .getWaveformData(path)
       .then((data: number[]) => {
+        if (!isCurrent()) return
         if (data && data.length > 0) player.setWaveformData(data)
         else player.setWaveformLoading(false)
       })
-      .catch(() => player.setWaveformLoading(false))
+      .catch(() => {
+        if (isCurrent()) player.setWaveformLoading(false)
+      })
     const cached = await window.api.getCachedSubtitles(path)
-    if (cached && cached.length > 0) player.setSubtitles(cached)
+    if (cached && cached.length > 0 && isCurrent()) player.setSubtitles(cached)
   }
 
   // B站 节目：先用登录态换取本地代理播放地址，再交给统一播放页
