@@ -15,6 +15,10 @@
     "prepare": "cd .. && node frontend/node_modules/lefthook/bin/index.js install"
   },
   "dependencies": {
+    "@embedpdf/engine": "^3.6.0",
+    "@embedpdf/engine-core": "^3.6.0",
+    "@embedpdf/plugin-annotation": "^3.6.0",
+    "@embedpdf/viewer-react": "^3.6.0",
     "@radix-ui/react-dialog": "^1.1.1",
     "@radix-ui/react-label": "^2.1.0",
     "@radix-ui/react-popover": "^1.1.1",
@@ -24,7 +28,6 @@
     "class-variance-authority": "^0.7.0",
     "clsx": "^2.1.1",
     "lucide-react": "^0.577.0",
-    "pdfjs-dist": "^6.5.438",
     "qrcode.react": "^4.2.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",

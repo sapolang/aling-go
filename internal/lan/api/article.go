@@ -165,3 +165,20 @@ func (s *Server) handleWordsAdd(w http.ResponseWriter, r *http.Request) {
 	}
 	s.writeJSON(w, http.StatusOK, map[string]int{"added": s.deps.Words.AddWordsBatch(words)})
 }
+
+// handleWordsDelete 按 id 从生词本移除一个词，供查词卡片再次点击取消收藏使用。
+func (s *Server) handleWordsDelete(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var body struct {
+		ID int `json:"id"`
+	}
+	if err := decodeJSONBody(r, &body); err != nil || body.ID <= 0 {
+		http.Error(w, "invalid body", http.StatusBadRequest)
+		return
+	}
+	s.deps.Words.DbWordsDelete(body.ID)
+	s.writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
