@@ -147,20 +147,45 @@ export function Layout({
   }, [navigate, location.pathname])
 
   useEffect(() => {
-    let timer: number | undefined
+    let startupTimer: number | undefined
+    let intervalTimer: number | undefined
+    let isRelease = false
+
+    // 后台检查复用全局 store：启动 / 窗口重新聚焦 / 定时各触发一次，
+    // check 内部有状态保护，下载中或已就绪时重复调用不会重新请求。
+    const backgroundCheck = async () => {
+      if (!isRelease) return
+      await useUpdateStore.getState().check(true)
+      const after = useUpdateStore.getState()
+      if (after.step !== 'available' || !after.latestVersion) return
+      // 同一版本只提示一次；用非模态 toast，不打断当前操作，侧栏红点持续提醒
+      if (after.latestVersion === after.promptedVersion) return
+      const version = after.latestVersion
+      useUpdateStore.getState().markPrompted(version)
+      showToast(`发现新版本 v${version}`, 'info', {
+        label: '前往更新',
+        onClick: () => navigate('/settings'),
+      })
+    }
+
+    const onFocus = () => void backgroundCheck()
+    window.addEventListener('focus', onFocus)
+
     window.api.getVersion().then((v: string) => {
       setAppVersion(v)
       // 开发构建不做后台检查，避免把正式版本误标为新版本
       if (!v || !/^\d+\.\d+\.\d+/.test(v)) return
-      timer = window.setTimeout(() => {
-        // 后台检查复用全局 store，保证切页后更新状态一致
-        void useUpdateStore.getState().check(true)
-      }, 8000)
+      isRelease = true
+      startupTimer = window.setTimeout(() => void backgroundCheck(), 8000)
+      intervalTimer = window.setInterval(() => void backgroundCheck(), 30 * 60 * 1000)
     })
+
     return () => {
-      if (timer) clearTimeout(timer)
+      if (startupTimer) clearTimeout(startupTimer)
+      if (intervalTimer) clearInterval(intervalTimer)
+      window.removeEventListener('focus', onFocus)
     }
-  }, [])
+  }, [navigate])
 
   // 下载进度订阅只建立一次，设置页卸载后仍能持续更新进度
   useEffect(() => useUpdateStore.getState().init(), [])
@@ -289,7 +314,7 @@ export function Layout({
             onClick={() => navigate('/settings')}
           >
             {!collapsed && <span>{`v${appVersion}`}</span>}
-            {hasUpdate && <span className="h-1.5 w-1.5 rounded-full bg-red-500" />}
+            {hasUpdate && <span className="h-1.5 w-1.5 rounded-full bg-destructive" />}
           </button>
           <ThemeToggle />
         </div>
