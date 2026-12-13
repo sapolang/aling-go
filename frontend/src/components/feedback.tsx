@@ -14,10 +14,16 @@ export interface ConfirmOptions {
   destructive?: boolean
 }
 
+interface ToastAction {
+  label: string
+  onClick: () => void
+}
+
 interface ToastItem {
   id: number
   message: string
   variant: ToastVariant
+  action?: ToastAction
 }
 
 interface ConfirmState extends ConfirmOptions {
@@ -28,7 +34,7 @@ interface ConfirmState extends ConfirmOptions {
 interface FeedbackStore {
   toasts: ToastItem[]
   confirmState: ConfirmState | null
-  addToast: (message: string, variant: ToastVariant) => void
+  addToast: (message: string, variant: ToastVariant, action?: ToastAction) => void
   dismissToast: (id: number) => void
   openConfirm: (options: ConfirmOptions, resolve: (value: boolean) => void) => void
   closeConfirm: (value: boolean) => void
@@ -40,10 +46,11 @@ let confirmSeq = 0
 const useFeedbackStore = create<FeedbackStore>((set, get) => ({
   toasts: [],
   confirmState: null,
-  addToast: (message, variant) => {
+  addToast: (message, variant, action) => {
     const id = ++toastSeq
-    set((s) => ({ toasts: [...s.toasts, { id, message, variant }] }))
-    setTimeout(() => useFeedbackStore.getState().dismissToast(id), 3200)
+    set((s) => ({ toasts: [...s.toasts, { id, message, variant, action }] }))
+    // 带操作按钮的提示停留更久，留出点击时间
+    setTimeout(() => useFeedbackStore.getState().dismissToast(id), action ? 8000 : 3200)
   },
   dismissToast: (id) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),
   openConfirm: (options, resolve) => {
@@ -57,8 +64,12 @@ const useFeedbackStore = create<FeedbackStore>((set, get) => ({
   },
 }))
 
-export function showToast(message: string, variant: ToastVariant = 'success') {
-  useFeedbackStore.getState().addToast(message, variant)
+export function showToast(
+  message: string,
+  variant: ToastVariant = 'success',
+  action?: ToastAction,
+) {
+  useFeedbackStore.getState().addToast(message, variant, action)
 }
 
 export function confirmDialog(options: ConfirmOptions = {}): Promise<boolean> {
@@ -108,10 +119,22 @@ export function FeedbackHost() {
             return (
               <div
                 key={toast.id}
-                className={`flex items-center gap-2 px-4 py-2 rounded-lg shadow-lg text-sm pointer-events-auto ${style.className}`}
+                className={`flex items-center gap-3 px-4 py-2 rounded-lg shadow-lg text-sm pointer-events-auto ${style.className}`}
               >
                 <Icon className="h-4 w-4 shrink-0" />
                 <span>{toast.message}</span>
+                {toast.action && (
+                  <button
+                    type="button"
+                    className="shrink-0 rounded px-2 py-0.5 text-xs font-medium underline underline-offset-2 opacity-90 transition-opacity hover:opacity-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2"
+                    onClick={() => {
+                      useFeedbackStore.getState().dismissToast(toast.id)
+                      toast.action?.onClick()
+                    }}
+                  >
+                    {toast.action.label}
+                  </button>
+                )}
               </div>
             )
           })}
