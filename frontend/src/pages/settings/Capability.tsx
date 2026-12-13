@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ComponentProps } from 'react'
-import { Check, Download, Loader2 } from 'lucide-react'
+import { Check, Download, Loader2, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { cn } from '@/lib/utils'
@@ -18,6 +18,18 @@ import { SettingsGroup, SettingsRow } from './primitives'
 // 设置页输入框聚焦时不用外扩 ring，避免在滚动容器里被裁掉左边框
 const inputFocusClass =
   'focus-visible:border-primary/50 focus-visible:ring-0 focus-visible:ring-offset-0'
+
+// 取消标志必须跨组件实例共享：切到别的设置页再切回时，下载 Promise 仍属于已卸载的旧组件，
+// 新组件只恢复了进度监听，旧组件的 catch 看不到新组件的 ref。
+// 读写封装在模块级函数里，避免组件内直接修改模块级值（违反 React purity 规则）。
+const downloadState = { cancelled: false }
+const markDownloadCancelled = () => {
+  downloadState.cancelled = true
+}
+const clearDownloadCancelled = () => {
+  downloadState.cancelled = false
+}
+const wasDownloadCancelled = () => downloadState.cancelled
 
 function Field({
   id,
@@ -110,6 +122,7 @@ export default function SettingsCapability() {
     setSelectedModel(modelName)
     setDownloading(true)
     setDownloadProgress(0)
+    clearDownloadCancelled()
     const cleanup = window.api.onDownloadProgress((pct: number) => setDownloadProgress(pct))
     try {
       await window.api.downloadWhisperModel(modelName)
@@ -118,11 +131,21 @@ export default function SettingsCapability() {
       setWhisperStatus(status)
       window.api.listWhisperModels().then(setWhisperModels)
     } catch (err: any) {
-      showToast('下载失败: ' + (err?.message || String(err)), 'error')
+      // 用户主动取消不算失败；后端保留 .tmp，下次下载从头覆盖
+      if (!wasDownloadCancelled()) {
+        showToast('下载失败: ' + (err?.message || String(err)), 'error')
+      }
     } finally {
       cleanup()
       setDownloading(false)
     }
+  }
+
+  const handleCancelDownload = () => {
+    markDownloadCancelled()
+    // resume 场景下没有 handleDownloadModel 的 finally 兜底，这里主动复位 UI
+    setDownloading(false)
+    window.api.cancelWhisperDownload()
   }
 
   // 输入框里的掩码原样提交时视为不修改，由后端保留原 Key
@@ -189,7 +212,7 @@ export default function SettingsCapability() {
 
   return (
     <>
-      <SettingsGroup title="语音转录" description="Whisper.cpp 本地模型">
+      <SettingsGroup>
         <SettingsRow title="转录语言" description="默认自动检测，也可按音频语言手动指定">
           <Select
             value={transcribeLang}
@@ -244,6 +267,9 @@ export default function SettingsCapability() {
                     <span className="text-xs tabular-nums text-muted-foreground">
                       {downloadProgress}%
                     </span>
+                    <Button size="sm" variant="ghost" onClick={handleCancelDownload}>
+                      <X className="h-3 w-3 mr-1" /> 取消
+                    </Button>
                   </div>
                 ) : m.downloaded ? (
                   <Button

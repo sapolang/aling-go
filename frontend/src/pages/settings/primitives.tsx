@@ -12,7 +12,7 @@ export function SettingsGroup({
   tone = 'default',
   children,
 }: {
-  title: string
+  title?: string
   description?: ReactNode
   action?: ReactNode
   tone?: 'default' | 'danger'
@@ -21,15 +21,19 @@ export function SettingsGroup({
   const danger = tone === 'danger'
   return (
     <section className="mb-9 last:mb-0">
-      <div className="mb-2 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
-        <div className="flex items-baseline gap-2">
-          <h3 className={cn('text-sm font-semibold', danger && 'text-destructive')}>{title}</h3>
-          {description && (
-            <p className="text-xs leading-relaxed text-muted-foreground">{description}</p>
-          )}
+      {(title || description || action) && (
+        <div className="mb-2 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+          <div className="flex items-baseline gap-2">
+            {title && (
+              <h3 className={cn('text-sm font-semibold', danger && 'text-destructive')}>{title}</h3>
+            )}
+            {description && (
+              <p className="text-xs leading-relaxed text-muted-foreground">{description}</p>
+            )}
+          </div>
+          {action}
         </div>
-        {action}
-      </div>
+      )}
       <div
         className={cn(
           'divide-y border-t',
