@@ -5,6 +5,7 @@ import { Input } from '@/components/ui/input'
 import { Badge } from '@/components/ui/badge'
 import { BookmarkPlus, Check, Loader2, Sparkles } from 'lucide-react'
 import { speak } from '@/lib/tts'
+import { dictTagLabels, formatPhonetic } from '@/lib/dictTags'
 import { useIsSpeaking } from '@/hooks/useSpeaking'
 import SpeakerIcon from '@/components/SpeakerIcon'
 
@@ -92,7 +93,7 @@ export default function WordLookupModal({ word, sentence, onClose, onAdded, onAs
     }
   }
 
-  const tags = entry?.tag?.split(/\s+/).filter(Boolean) || []
+  const tags = entry ? dictTagLabels(entry.tag || '') : []
 
   return (
     <div
@@ -122,7 +123,9 @@ export default function WordLookupModal({ word, sentence, onClose, onAdded, onAs
               )}
             </div>
             {(entry?.phonetic || !entry) && (
-              <p className="text-sm text-muted-foreground mb-2">{entry?.phonetic || ''}</p>
+              <p className="text-sm text-muted-foreground mb-2">
+                {formatPhonetic(entry?.phonetic || '')}
+              </p>
             )}
             {entry ? (
               <div className="space-y-2">

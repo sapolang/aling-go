@@ -1,238 +1,67 @@
-import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
-import { TextLayer, Util } from 'pdfjs-dist'
-import type { PDFDocumentProxy, PDFPageProxy, PageViewport } from 'pdfjs-dist'
-import type { PdfSentencePart, PdfSentenceSpan, PdfTextItem, PdfTextRect } from '@/lib/pdfReader'
+import { useEffect, useRef, useState, type MouseEvent } from 'react'
+import { boundaryTextOffset, sliceText } from '@embedpdf/engine-core/runtime'
+import {
+  charRangeForTextOffsets,
+  type PageRenderTransform,
+  type PageTextSnapshot,
+  type TextLayout,
+} from '@embedpdf/engine/portable'
+import type { EmbedDocument, EmbedPage } from '@/lib/embedPdfEngine'
+import type { PdfSentenceSpan } from '@/lib/pdfReader'
 
 export interface PdfWordHoverHandlers {
   scheduleHover: (word: string, sentence: string, anchor: DOMRect) => void
   scheduleHideHover: () => void
-  handleWordClick: (word: string, sentence: string) => void
 }
 
 interface PdfPageViewProps {
-  pdf: PDFDocumentProxy
+  doc: EmbedDocument
   pageNumber: number
   scale: number
   sentences: PdfSentenceSpan[]
-  items: PdfTextItem[]
   wordHover?: PdfWordHoverHandlers
 }
 
-interface ScreenRect {
-  x: number
-  y: number
-  width: number
-  height: number
-}
-
-/** 只保留当前句在文本块内覆盖的水平范围。 */
-function sentencePartRect(item: PdfTextItem, part: PdfSentencePart): PdfTextRect {
-  if (part.start === 0 && part.end === item.text.length) return item.rect
-  return {
-    ...item.rect,
-    x: item.rect.x + (item.rect.width * part.start) / item.text.length,
-    width: (item.rect.width * (part.end - part.start)) / item.text.length,
-  }
-}
-
-/** 同一行的相邻文本片段合并，得到接近 Edge 的整句高亮块。 */
-function mergeRects(rects: PdfTextRect[], scale: number): ScreenRect[] {
-  const scaled = rects
-    .map((r) => ({
-      x: r.x * scale,
-      y: r.y * scale,
-      width: r.width * scale,
-      height: r.height * scale,
-    }))
-    .sort((a, b) => a.y - b.y || a.x - b.x)
-  const merged: ScreenRect[] = []
-  for (const rect of scaled) {
-    const last = merged[merged.length - 1]
-    if (
-      last &&
-      Math.abs(last.y - rect.y) < Math.max(3, rect.height * 0.35) &&
-      rect.x <= last.x + last.width + 10
-    ) {
-      const right = Math.max(last.x + last.width, rect.x + rect.width)
-      last.width = right - last.x
-      last.height = Math.max(last.height, rect.height)
-    } else {
-      merged.push({ ...rect })
-    }
-  }
-  return merged
-}
-
-/** 含中文的字符范围：CJK 统一表意文字 + 全角标点。 */
-const CJK_RE = /[\u3000-\u303f\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\uffef]/
-
-// pdf.js 文本层按文本块生成 span，一个 span 可能包含多个英文单词。
-const WORD_RE = /[A-Za-z]+(?:['\u2019-][A-Za-z]+)*/g
-
-/** 按鼠标坐标定位 span 里的英文单词，并用字符 Range 得到卡片锚点。 */
-function wordAtPoint(
-  span: Element,
-  x: number,
-  y: number,
-): { word: string; anchor: DOMRect } | null {
-  const walker = document.createTreeWalker(span, NodeFilter.SHOW_TEXT)
-  let node: Node | null = walker.nextNode()
-  while (node) {
-    const text = node.textContent ?? ''
-    WORD_RE.lastIndex = 0
-    let match: RegExpExecArray | null
-    while ((match = WORD_RE.exec(text))) {
-      const range = document.createRange()
-      range.setStart(node, match.index)
-      range.setEnd(node, match.index + match[0].length)
-      const rect = range.getBoundingClientRect()
-      if (x >= rect.left - 2 && x <= rect.right + 2 && y >= rect.top - 4 && y <= rect.bottom + 4) {
-        return { word: match[0], anchor: rect }
-      }
-    }
-    node = walker.nextNode()
-  }
-  return null
-}
+/** 英文单词匹配；PDFium 有时把空格字形漏掉，导致 wordAt 返回相邻两个词。 */
+const WORD_RE = /[A-Za-z]+(?:['\u2019-][A-Za-z]+)*/
 
 function sentenceOfWord(sentences: PdfSentenceSpan[], word: string): string {
   const lower = word.toLowerCase()
   return sentences.find((item) => item.text.toLowerCase().includes(lower))?.text ?? word
 }
 
-interface TextItemWithRect {
-  str: string
-  transform: number[]
-  width: number
+/** 渲染结果与坐标变换一起缓存：高亮和查词都用它做 page space ↔ 屏幕换算。 */
+interface RenderInfo {
+  transform: PageRenderTransform
+  /** canvas 内部像素相对 CSS 像素的倍数 */
+  dpr: number
+  cssWidth: number
+  cssHeight: number
 }
 
 /**
- * pdf.js 在 WKWebView 下把部分以系统字体名引用的中文画成了 ASCII 乱码（如
- * "!\"#$%&..."，但 getTextContent 取到的文本是正确的）。这里对这类文字块
- * 先用背景色覆盖乱码，再用系统字体重绘正确文本。
- *
- * 用像素密度判定乱码：正常中文笔画密集（实测 >0.25），乱码 ASCII 稀疏
- * （实测 <0.11），取 0.15 作为分界。只处理含 CJK 的文本项，避免影响英文和数字。
+ * 单页 PDF 渲染：EmbedPDF（PDFium）把页面画成 RGBA 像素写到 canvas。
+ * 高亮用 page.text.layout().segments() 取字符矩形，查词用 wordAt() 命中单词，
+ * 二者的 page space 坐标都经 render.transform 换算到屏幕，自动兼容页面旋转。
  */
-function redrawCjkText(
-  context: CanvasRenderingContext2D,
-  textItems: TextItemWithRect[],
-  viewport: PageViewport,
-  dpr: number,
-): void {
-  if (textItems.length === 0) return
-
-  // transform / fontSize / item.width 都是 CSS 像素；getImageData 用的是物理像素，需单独换算。
-  const canvas = context.canvas
-  context.save()
-  context.setTransform(dpr, 0, 0, dpr, 0, 0)
-  context.textBaseline = 'alphabetic'
-
-  for (const item of textItems) {
-    const transform = Util.transform(viewport.transform, item.transform)
-    const fontSize = Math.hypot(transform[2], transform[3])
-    const x = transform[4]
-    const baselineY = transform[5]
-    const width = Math.max(item.width * viewport.scale, fontSize * item.str.length * 0.6)
-    const boxX = Math.max(0, Math.floor(x - 2))
-    const boxY = Math.max(0, Math.floor(baselineY - fontSize * 1.05))
-    const boxW = Math.min(viewport.width - boxX, Math.ceil(width + 6))
-    const boxH = Math.min(viewport.height - boxY, Math.ceil(fontSize * 1.35))
-    if (boxW <= 0 || boxH <= 0) continue
-
-    const px = Math.round(boxX * dpr)
-    const py = Math.round(boxY * dpr)
-    const pw = Math.min(canvas.width - px, Math.round(boxW * dpr))
-    const ph = Math.min(canvas.height - py, Math.round(boxH * dpr))
-    if (pw <= 0 || ph <= 0) continue
-
-    const image = context.getImageData(px, py, pw, ph)
-    let dark = 0
-    for (let i = 0; i < image.data.length; i += 4) {
-      if (image.data[i] < 150 && image.data[i + 1] < 150 && image.data[i + 2] < 150) dark++
-    }
-    if (dark / (pw * ph) >= 0.15) continue
-
-    // 背景色取该块左上角，避免把带底色的文字块盖成白块。
-    const bg = context.getImageData(px, py, 1, 1).data
-    context.fillStyle = `rgb(${bg[0]}, ${bg[1]}, ${bg[2]})`
-    context.fillRect(boxX, boxY, boxW, boxH)
-    context.fillStyle = '#000000'
-    context.font = `${fontSize}px -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif`
-    context.fillText(item.str, x, baselineY)
-  }
-
-  context.restore()
-}
-
-export function PdfPageView({
-  pdf,
-  pageNumber,
-  scale,
-  sentences,
-  items,
-  wordHover,
-}: PdfPageViewProps) {
+export function PdfPageView({ doc, pageNumber, scale, sentences, wordHover }: PdfPageViewProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
-  const textLayerRef = useRef<HTMLDivElement>(null)
-  const textLayerInstanceRef = useRef<TextLayer | null>(null)
-  const [page, setPage] = useState<PDFPageProxy | null>(null)
   const [visible, setVisible] = useState(false)
-  const [rendered, setRendered] = useState(false)
+  const [renderInfo, setRenderInfo] = useState<RenderInfo | null>(null)
   const [error, setError] = useState('')
 
-  const hoveredWordAt = (e: MouseEvent<HTMLDivElement>) => {
-    if (!wordHover) return null
-    const span = (e.target as Element).closest('span')
-    if (!span || !textLayerRef.current?.contains(span)) return null
-    return wordAtPoint(span, e.clientX, e.clientY)
-  }
+  const page: EmbedPage | undefined = doc.pages[pageNumber - 1]
 
-  const handleTextLayerMouseMove = (e: MouseEvent<HTMLDivElement>) => {
-    if (!wordHover) return
-    // 拖选文字时不弹查词卡片；已有选区时也不覆盖选区高亮。
-    if (e.buttons !== 0 || window.getSelection()?.toString()) {
-      wordHover.scheduleHideHover()
-      return
-    }
-    const hit = hoveredWordAt(e)
-    if (!hit) {
-      wordHover.scheduleHideHover()
-      return
-    }
-    wordHover.scheduleHover(hit.word, sentenceOfWord(sentences, hit.word), hit.anchor)
-  }
-
-  const handleTextLayerClick = (e: MouseEvent<HTMLDivElement>) => {
-    if (!wordHover) return
-    if (window.getSelection()?.toString()) return
-    const hit = hoveredWordAt(e)
-    if (!hit) return
-    wordHover.handleWordClick(hit.word, sentenceOfWord(sentences, hit.word))
-  }
-
-  useEffect(() => {
-    let cancelled = false
-    void pdf.getPage(pageNumber).then((loaded) => {
-      if (!cancelled) setPage(loaded)
-    })
-    return () => {
-      cancelled = true
-    }
-  }, [pdf, pageNumber])
-
-  // 尺寸随 page/scale 直接派生，缩放时渲染 effect 会用新 scale 重画 canvas 与高亮。
-  const size = useMemo(() => {
-    if (!page) return { width: 0, height: 0 }
-    const base = page.getViewport({ scale: 1 })
-    return { width: base.width * scale, height: base.height * scale }
-  }, [page, scale])
+  // 渲染前的占位尺寸；旋转页面渲染后会用 transform 得到的真实尺寸覆盖。
+  const placeholder = page
+    ? { width: page.size.width * scale, height: page.size.height * scale }
+    : { width: 0, height: 0 }
 
   // 只渲染进入视口附近的页面，长文档不会一次性占满内存。
   useEffect(() => {
     const element = containerRef.current
-    if (!element || size.width === 0) return
+    if (!element || placeholder.width === 0) return
     const observer = new IntersectionObserver(
       (entries) => {
         if (entries.some((entry) => entry.isIntersecting)) {
@@ -244,71 +73,39 @@ export function PdfPageView({
     )
     observer.observe(element)
     return () => observer.disconnect()
-  }, [size.width])
+  }, [placeholder.width])
 
+  // 渲染像素：viewport 的 scale 含 dpr，高分屏下 canvas 不模糊。
   useEffect(() => {
     const canvas = canvasRef.current
     if (!visible || !canvas || !page) return
     let cancelled = false
-    setRendered(false)
+    setRenderInfo(null)
     setError('')
-    const viewport = page.getViewport({ scale })
-    const context = canvas.getContext('2d')
-    if (!context) return
     const dpr = Math.min(window.devicePixelRatio || 1, 2)
-    canvas.width = Math.floor(viewport.width * dpr)
-    canvas.height = Math.floor(viewport.height * dpr)
-    canvas.style.width = `${viewport.width}px`
-    canvas.style.height = `${viewport.height}px`
-    const task = page.render({
-      canvas,
-      viewport,
-      transform: dpr === 1 ? undefined : [dpr, 0, 0, dpr, 0, 0],
-    })
-    void task.promise
-      .then(async () => {
+    const pixelScale = scale * dpr
+    void page.handle.render
+      .raw({ viewport: { kind: 'scale', scale: pixelScale }, background: 'white' })
+      .then((raster) => {
         if (cancelled) return
-        const content = await page.getTextContent()
-        try {
-          const cjkItems: TextItemWithRect[] = []
-          for (const item of content.items) {
-            if (
-              'str' in item &&
-              typeof item.str === 'string' &&
-              CJK_RE.test(item.str) &&
-              Array.isArray(item.transform)
-            ) {
-              cjkItems.push({ str: item.str, transform: item.transform, width: item.width ?? 0 })
-            }
-          }
-          redrawCjkText(context, cjkItems, viewport, dpr)
-        } catch (err) {
-          console.error('PDF 中文重绘失败', err)
-        }
-
-        // 透明文本层叠在 canvas 上，让文字可以像普通 PDF 一样拖选复制。
-        const layerContainer = textLayerRef.current
-        if (layerContainer) {
-          layerContainer.replaceChildren()
-          // TextLayer 以原始尺寸计算位置和字号，由这个变量统一缩放到当前 viewport。
-          layerContainer.style.setProperty('--total-scale-factor', String(scale))
-          try {
-            const layer = new TextLayer({
-              textContentSource: content,
-              container: layerContainer,
-              viewport,
-            })
-            await layer.render()
-            if (cancelled) {
-              layer.cancel()
-              return
-            }
-            textLayerInstanceRef.current = layer
-          } catch (err) {
-            console.error('PDF 文本层渲染失败', err)
-          }
-        }
-        if (!cancelled) setRendered(true)
+        canvas.width = raster.width
+        canvas.height = raster.height
+        const context = canvas.getContext('2d')
+        if (!context) return
+        // PDFium 给的是直 alpha、stride 字节一行的 RGBA；ImageData 只取 width*height*4。
+        const image = new ImageData(
+          new Uint8ClampedArray(raster.data, 0, raster.stride * raster.height),
+          raster.width,
+          raster.height,
+        )
+        context.putImageData(image, 0, 0)
+        // 屏幕 CSS 尺寸 = 渲染像素 / dpr；旋转页面的宽高由 transform 给出，不用 page.size。
+        setRenderInfo({
+          transform: raster.transform,
+          dpr,
+          cssWidth: raster.transform.width / dpr,
+          cssHeight: raster.transform.height / dpr,
+        })
       })
       .catch((err: unknown) => {
         const message = err instanceof Error ? err.message : String(err)
@@ -317,54 +114,130 @@ export function PdfPageView({
       })
     return () => {
       cancelled = true
-      task.cancel()
-      textLayerInstanceRef.current?.cancel()
-      textLayerInstanceRef.current = null
     }
   }, [visible, scale, page])
+
+  // 布局读一次缓存住：高亮和查词都从它取坐标，避免每次鼠标移动都跨 worker。
+  const [layout, setLayout] = useState<TextLayout | null>(null)
+  const [snapshot, setSnapshot] = useState<PageTextSnapshot | null>(null)
+  useEffect(() => {
+    if (!visible || !page) return
+    let cancelled = false
+    void Promise.all([page.handle.text.layout(), page.handle.text.get()]).then(
+      ([loadedLayout, loadedSnapshot]) => {
+        if (!cancelled) {
+          setLayout(loadedLayout)
+          setSnapshot(loadedSnapshot)
+        }
+      },
+    )
+    return () => {
+      cancelled = true
+    }
+  }, [visible, page])
+
+  /** 屏幕 CSS 坐标 → page space（transform 内含旋转换算）。 */
+  const toPagePoint = (clientX: number, clientY: number, info: RenderInfo) => {
+    const rect = canvasRef.current?.getBoundingClientRect()
+    if (!rect) return null
+    return info.transform.pixelsToPage({
+      x: ((clientX - rect.left) / rect.width) * info.transform.width,
+      y: ((clientY - rect.top) / rect.height) * info.transform.height,
+    })
+  }
+
+  /** 用鼠标坐标查词：layout.wordAt 直接给命中词的字符范围。 */
+  const wordAtPoint = (clientX: number, clientY: number) => {
+    if (!layout || !snapshot || !renderInfo) return null
+    const point = toPagePoint(clientX, clientY, renderInfo)
+    if (!point) return null
+    const hitRange = layout.wordAt(point)
+    if (!hitRange) return null
+    // wordAt 给的是 PDFium 字符空间，必须走官方换算；直接 slice 会被不可打印字符偏移吞掉词首。
+    const hitText = sliceText(snapshot, hitRange)
+    const match = hitText.match(WORD_RE)
+    if (!match) return null
+    const word = match[0]
+    // PDF 的空格字形可能没被标记，wordAt 会把相邻两个词并成一个范围；只取第一个词。
+    const wordRange = charRangeForTextOffsets(snapshot, {
+      start: boundaryTextOffset(snapshot, hitRange.start) + (match.index ?? 0),
+      count: word.length,
+    })
+    const first = layout.segments(wordRange)[0]?.rect
+    if (!first) return null
+    const rect = canvasRef.current?.getBoundingClientRect()
+    if (!rect) return null
+    // page space 矩形 → 渲染像素 → 屏幕 DOMRect（查词卡片锚点）
+    const px = renderInfo.transform.pageToPixels(first)
+    const anchor = new DOMRect(
+      rect.left + px.x / renderInfo.dpr,
+      rect.top + px.y / renderInfo.dpr,
+      px.width / renderInfo.dpr,
+      px.height / renderInfo.dpr,
+    )
+    return { word, anchor }
+  }
+
+  const handleMouseMove = (e: MouseEvent<HTMLDivElement>) => {
+    if (!wordHover || !layout) return
+    if (e.buttons !== 0 || window.getSelection()?.toString()) {
+      wordHover.scheduleHideHover()
+      return
+    }
+    const hit = wordAtPoint(e.clientX, e.clientY)
+    if (!hit) {
+      wordHover.scheduleHideHover()
+      return
+    }
+    wordHover.scheduleHover(hit.word, sentenceOfWord(sentences, hit.word), hit.anchor)
+  }
 
   return (
     <div
       ref={containerRef}
       className="pdf-page"
-      style={{ width: size.width || '100%', height: size.height || 400 }}
+      style={{
+        width: renderInfo?.cssWidth || placeholder.width || '100%',
+        height: renderInfo?.cssHeight || placeholder.height || 400,
+      }}
       data-page={pageNumber}
     >
-      <canvas ref={canvasRef} className="pdf-page-canvas" />
+      <canvas
+        ref={canvasRef}
+        className="pdf-page-canvas"
+        style={{
+          width: renderInfo?.cssWidth || placeholder.width || '100%',
+          height: renderInfo?.cssHeight || placeholder.height,
+        }}
+      />
       {error && <p className="pdf-page-error">{error}</p>}
-      {rendered && (
+      {renderInfo && layout && (
         <div className="pdf-page-highlights">
-          {sentences.map((sentence) => {
-            const rects = mergeRects(
-              sentence.parts
-                .map((part) => {
-                  const item = items[part.itemIndex]
-                  return item && item.page === pageNumber ? sentencePartRect(item, part) : null
-                })
-                .filter((rect): rect is PdfTextRect => !!rect),
-              scale,
-            )
-            return rects.map((rect, rectIndex) => (
-              <div
-                key={`${sentence.index}-${rectIndex}`}
-                className="pdf-page-highlight"
-                style={{
-                  left: rect.x,
-                  top: rect.y,
-                  width: rect.width,
-                  height: rect.height,
-                }}
-              />
-            ))
-          })}
+          {sentences.flatMap((sentence) =>
+            sentence.parts.flatMap((part) =>
+              layout.segments({ start: part.start, count: part.count }).map((seg, i) => {
+                const px = renderInfo.transform.pageToPixels(seg.rect)
+                return (
+                  <div
+                    key={`${sentence.index}-${part.start}-${i}`}
+                    className="pdf-page-highlight"
+                    style={{
+                      left: px.x / renderInfo.dpr,
+                      top: px.y / renderInfo.dpr,
+                      width: px.width / renderInfo.dpr,
+                      height: px.height / renderInfo.dpr,
+                    }}
+                  />
+                )
+              }),
+            ),
+          )}
         </div>
       )}
       <div
-        ref={textLayerRef}
         className="pdf-page-text-layer"
-        onMouseMove={wordHover ? handleTextLayerMouseMove : undefined}
+        onMouseMove={wordHover ? handleMouseMove : undefined}
         onMouseLeave={wordHover?.scheduleHideHover}
-        onClick={wordHover ? handleTextLayerClick : undefined}
       />
       <span className="pdf-page-number">{pageNumber}</span>
     </div>

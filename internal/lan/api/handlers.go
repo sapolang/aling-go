@@ -51,6 +51,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 		"/api/subtitles":           s.handleSubtitles,
 		"/api/words":               s.handleWords,
 		"/api/words/add":           s.handleWordsAdd,
+		"/api/words/delete":        s.handleWordsDelete,
 		"/api/review":              s.handleReview,
 		"/api/dict/lookup":         s.handleDictLookup,
 		"/api/dict/tags":           s.handleDictTags,

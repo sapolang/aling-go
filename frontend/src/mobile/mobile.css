@@ -12,6 +12,7 @@
   --m-accent-soft: #e8effb;
   --m-border: #dce8e1;
   --m-danger: #b23b32;
+  --m-star: #eab308;
   --m-font:
     -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
   --m-r-card: 16px;
@@ -39,6 +40,7 @@
     --m-accent-soft: #1b2a42;
     --m-border: #2a3d34;
     --m-danger: #f08080;
+    --m-star: #facc15;
     --m-shadow-float: 0 1px 2px rgba(0, 0, 0, 0.3), 0 6px 20px rgba(0, 0, 0, 0.4);
   }
 }
@@ -743,7 +745,7 @@ button {
 
 /* ---------- PDF 阅读 ---------- */
 
-/* PDF 层撑满高度：画布区自己滚动，翻页条固定在底部。 */
+/* PDF 阅读层撑满高度；EmbedPDF 自带工具栏与滚动区，容器负责把高度传递给 viewer。 */
 .m-push-body[data-fill='true'] {
   display: flex;
   flex-direction: column;
@@ -756,167 +758,6 @@ button {
   min-height: 0;
   display: flex;
   flex-direction: column;
-}
-
-/* 用块级布局而非 flex 居中：放大后画布宽于容器时，flex 居中会把左侧裁掉并且滚不到。 */
-.m-pdf-stage {
-  flex: 1;
-  min-height: 0;
-  overflow: auto;
-  -webkit-overflow-scrolling: touch;
-  overscroll-behavior: contain;
-  padding: 8px;
-  background: var(--m-surface-2);
-}
-
-/* 画布与文本层共用这一层：文本层绝对定位在画布上，两者尺寸必须一致。 */
-.m-pdf-page {
-  position: relative;
-  width: fit-content;
-  margin: 0 auto;
-  border-radius: var(--m-r-media);
-  box-shadow: var(--m-shadow-float);
-}
-
-.m-pdf-canvas {
-  display: block;
-  border-radius: var(--m-r-media);
-  /* 纸张恒定白底：PDF 页面本身透明时，暗色主题下会看不清黑色文字。 */
-  background: #fff;
-  transition: opacity var(--m-dur-hover) var(--m-ease-standard);
-}
-
-.m-pdf-canvas[data-rendering='true'] {
-  opacity: 0.5;
-}
-
-/* ---------- PDF 文本层 ---------- */
-/* 结构与 pdf.js 的 .textLayer 一致：字是透明的，只为了长按能选中、能复制。
-   字号由 --total-scale-factor（= viewport.scale）× 每段自带的 --font-height 算出来，
-   所以这里必须由 JS 把 --total-scale-factor 设成与画布相同的缩放值。 */
-.m-pdf-text {
-  position: absolute;
-  inset: 0;
-  overflow: clip;
-  line-height: 1;
-  letter-spacing: normal;
-  word-spacing: normal;
-  -webkit-text-size-adjust: none;
-  text-size-adjust: none;
-  transform-origin: 0 0;
-  caret-color: CanvasText;
-  --min-font-size: 1;
-  --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size));
-  --min-font-size-inv: calc(1 / var(--min-font-size));
-}
-
-.m-pdf-text :is(span, br) {
-  color: transparent;
-  position: absolute;
-  white-space: pre;
-  cursor: text;
-  transform-origin: 0% 0%;
-  -webkit-user-select: text;
-  user-select: text;
-}
-
-.m-pdf-text > :not(.markedContent),
-.m-pdf-text .markedContent span:not(.markedContent) {
-  z-index: 1;
-  --font-height: 0;
-  font-size: calc(var(--text-scale-factor) * var(--font-height));
-  --scale-x: 1;
-  --rotate: 0deg;
-  transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv));
-}
-
-.m-pdf-text .markedContent {
-  display: contents;
-}
-
-/* 高亮用主题蓝，透明字下不会盖住原文笔画。 */
-.m-pdf-text ::selection {
-  background: rgba(59, 111, 212, 0.3);
-  color: transparent;
-}
-
-.m-pdf-bar {
-  flex: 0 0 auto;
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  padding: 6px 10px calc(6px + env(safe-area-inset-bottom));
-  border-top: 1px solid var(--m-border);
-  background: var(--m-surface);
-}
-
-.m-pdf-bar button {
-  width: 44px;
-  height: 44px;
-  flex: 0 0 auto;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border: 0;
-  border-radius: var(--m-r-control);
-  background: transparent;
-  color: var(--m-text);
-}
-
-.m-pdf-bar button:disabled {
-  opacity: 0.3;
-}
-
-.m-pdf-bar button:not(:disabled):active {
-  background: var(--m-surface-2);
-}
-
-/* 下载与翻页/缩放之间留一点距离，避免误触。 */
-.m-pdf-bar button[data-kind='download'] {
-  margin-left: 6px;
-  color: var(--m-text-2);
-}
-
-/* 下载中保持可见：按钮此时是 disabled，但转圈图标不该一起变淡。 */
-.m-pdf-bar button[data-state='busy'] {
-  opacity: 1;
-}
-
-.m-pdf-bar button[data-state='done'] {
-  color: var(--m-accent);
-}
-
-.m-pdf-bar button[data-state='failed'] {
-  color: var(--m-danger);
-}
-
-.m-pdf-page {
-  flex: 1;
-  min-width: 0;
-  text-align: center;
-  white-space: nowrap;
-  font-size: 13px;
-  font-variant-numeric: tabular-nums;
-  color: var(--m-text-2);
-}
-
-/* 窄屏上六个按钮会把页码挤没了，收紧按钮宽度而不是藏控件。 */
-@media (max-width: 380px) {
-  .m-pdf-bar button {
-    width: 40px;
-  }
-}
-
-.m-pdf-message {
-  margin: 24px auto;
-  padding: 0 16px;
-  text-align: center;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .m-pdf-canvas {
-    transition: none;
-  }
 }
 
 /* ---------- 播放器 ---------- */
@@ -1108,18 +949,37 @@ button {
   height: 28px;
 }
 
+.m-sheet-speaker {
+  width: 18px;
+  height: 18px;
+}
+
+/* 朗读时喇叭变主色，与桌面端 .tts-speaking 行为一致 */
+.m-word-sheet .tts-speaking {
+  color: var(--m-accent);
+}
+
 .m-word-sheet-star {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  align-self: center;
+  width: 30px;
+  height: 30px;
   margin-left: auto;
-  padding: 6px 12px;
-  border: 1px solid var(--m-primary);
+  border: 0;
   border-radius: 999px;
-  font-size: 13px;
-  color: var(--m-primary);
-  background: var(--m-primary-soft);
+  color: var(--m-text-2);
+  background: var(--m-surface);
+}
+
+.m-word-sheet-star .is-marked {
+  fill: currentColor;
+  color: var(--m-star);
 }
 
 .m-word-sheet-star:disabled {
-  opacity: 0.75;
+  opacity: 0.6;
 }
 
 .m-word-sheet-tags {

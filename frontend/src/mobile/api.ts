@@ -186,6 +186,12 @@ export function setUnauthorizedHandler(handler: (() => void) | null): void {
   unauthorizedHandler = handler
 }
 
+// 非 request() 路径（如 EmbedPDF 自带的 fetch）遇到 401 时，也走同一套清理与回登录处理。
+export function notifyUnauthorized(): void {
+  unauthorizedHandler?.()
+  void clearAppCache()
+}
+
 export function getStoredCode(): string {
   try {
     return localStorage.getItem(AUTH_KEY) ?? ''
@@ -241,8 +247,7 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
     ...options,
   })
   if (resp.status === 401) {
-    unauthorizedHandler?.()
-    void clearAppCache()
+    notifyUnauthorized()
     throw new Error('需要访问码')
   }
   if (!resp.ok) {
@@ -389,6 +394,12 @@ export const api = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ words }),
+    }),
+  deleteWord: (id: number) =>
+    request<{ ok: boolean }>('/api/words/delete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id }),
     }),
   dictLookup: (word: string) =>
     request<DictEntry | null>(`/api/dict/lookup?word=${encodeURIComponent(word)}`),

@@ -1,12 +1,12 @@
 import { type DictEntry, api } from '../api'
-import { SpeakIcon } from '../primitives'
-import { X } from 'lucide-react'
+import { Star, X } from 'lucide-react'
 import { errorMessage } from '../helpers'
 import { getSpeakingKey, speak } from '../tts'
-import { splitWordPos, wordTagLabels } from '../lib/word'
+import { dictTagLabels, formatPhonetic, splitWordPos } from '@/lib/dictTags'
+import SpeakerIcon from '@/components/SpeakerIcon'
 import { useEffect, useState } from 'react'
 
-// 手机端查词卡片：底部抽屉，展示词典详情并支持朗读与收藏。
+// 手机端查词卡片：底部抽屉，展示内容与桌面查词卡片一致，支持朗读与收藏。
 export function WordLookupSheet({
   word,
   sentence,
@@ -21,9 +21,11 @@ export function WordLookupSheet({
   const [entry, setEntry] = useState<DictEntry | null>(null)
   const [loading, setLoading] = useState(true)
   const [exists, setExists] = useState(false)
+  const [savedId, setSavedId] = useState<number | null>(null)
   const [added, setAdded] = useState(false)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
+  const [speakingKey, setSpeakingKey] = useState('')
 
   useEffect(() => {
     let cancelled = false
@@ -32,7 +34,9 @@ export function WordLookupSheet({
         if (cancelled) return
         setEntry(e)
         const key = (e?.word || word).toLowerCase()
-        setExists(words.some((w) => w.word.toLowerCase() === key))
+        const hit = words.find((w) => w.word.toLowerCase() === key)
+        setExists(!!hit)
+        setSavedId(hit?.id ?? null)
       })
       .catch((err) => {
         if (!cancelled) setError(errorMessage(err, '查询失败'))
@@ -45,8 +49,33 @@ export function WordLookupSheet({
     }
   }, [word])
 
-  const handleSave = async () => {
-    if (!entry || exists || added || saving) return
+  const marked = added || exists
+  const handleToggle = async () => {
+    if (saving) return
+    // 已收藏：再点一次取消。新增后补取 id 可能因弱网失败，
+    // 这里按词现查兜底，避免误判为未收藏而重复插入（words 表无 word 唯一约束）。
+    if (marked) {
+      setSaving(true)
+      try {
+        const key = (entry?.word || word).toLowerCase()
+        let id = savedId
+        if (id == null) {
+          const words = await api.words()
+          id = words.find((w) => w.word.toLowerCase() === key)?.id ?? null
+        }
+        if (id != null) await api.deleteWord(id)
+        setExists(false)
+        setAdded(false)
+        setSavedId(null)
+        onSaved?.(entry?.word || word)
+      } catch (err) {
+        setError(errorMessage(err, '取消收藏失败'))
+      } finally {
+        setSaving(false)
+      }
+      return
+    }
+    if (!entry) return
     const today = new Date().toISOString().split('T')[0]
     setSaving(true)
     try {
@@ -65,6 +94,9 @@ export function WordLookupSheet({
         },
       ])
       setAdded(true)
+      // 新增接口不返回 id，重新取一次生词表拿到 id，供再次点击时取消收藏
+      const words = await api.words().catch(() => [])
+      setSavedId(words.find((w) => w.word.toLowerCase() === entry.word.toLowerCase())?.id ?? null)
       onSaved?.(entry.word)
     } catch (err) {
       setError(errorMessage(err, '收藏失败'))
@@ -73,12 +105,22 @@ export function WordLookupSheet({
     }
   }
 
-  const marked = added || exists
-  const tags = entry ? wordTagLabels(entry.tag || '') : []
+  const tags = entry ? dictTagLabels(entry.tag || '') : []
   const lines = (entry?.translation || '')
     .split('\n')
     .map((l) => l.trim())
     .filter(Boolean)
+  // 词典未收录时用查询词本身发音；onState 驱动喇叭声波与桌面端一致。
+  const speakText = entry?.word || word
+  const currentSpeakKey = `lookup-${speakText}`
+  const speaking = speakingKey === currentSpeakKey
+  const handleSpeak = () =>
+    void speak(speakText, currentSpeakKey, () => setSpeakingKey(getSpeakingKey()))
+  const speakerButton = (
+    <button type="button" className="m-speak" aria-label="朗读单词" onClick={handleSpeak}>
+      <SpeakerIcon speaking={speaking} className="m-sheet-speaker" />
+    </button>
+  )
 
   return (
     <div
@@ -102,24 +144,19 @@ export function WordLookupSheet({
           <>
             <div className="m-word-sheet-word">
               <strong>{entry.word}</strong>
-              {entry.phonetic && <span className="m-phonetic">/{entry.phonetic}/</span>}
-              <button
-                type="button"
-                className="m-speak"
-                aria-label="朗读单词"
-                data-active={getSpeakingKey() === `lookup-${entry.word}`}
-                onClick={() => void speak(entry.word, `lookup-${entry.word}`)}
-              >
-                <SpeakIcon />
-              </button>
+              {speakerButton}
+              {entry.phonetic && (
+                <span className="m-phonetic">{formatPhonetic(entry.phonetic)}</span>
+              )}
               <button
                 type="button"
                 className="m-word-sheet-star"
-                aria-label={marked ? '已在生词本' : '收藏到生词本'}
-                disabled={marked || saving}
-                onClick={() => void handleSave()}
+                aria-label={marked ? '点击取消收藏' : '收藏到生词本'}
+                title={marked ? '点击取消收藏' : '收藏到生词本'}
+                disabled={saving}
+                onClick={() => void handleToggle()}
               >
-                {marked ? '★ 已收藏' : saving ? '收藏中…' : '☆ 收藏'}
+                <Star size={20} className={marked ? 'is-marked' : undefined} />
               </button>
             </div>
             {(tags.length > 0 || entry.pos) && (
@@ -146,7 +183,13 @@ export function WordLookupSheet({
             {entry.definition && <p className="m-word-sheet-def">{entry.definition}</p>}
           </>
         ) : (
-          <p className="m-hint">词典未收录该词</p>
+          <>
+            <div className="m-word-sheet-word">
+              <strong>{word}</strong>
+              {speakerButton}
+            </div>
+            <p className="m-hint">词典未收录该词</p>
+          </>
         )}
       </div>
     </div>
