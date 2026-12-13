@@ -263,6 +263,7 @@ export interface ElectronAPI {
   cancelTranscription: (key: string) => Promise<void>
   whisperStatus: () => Promise<WhisperStatus>
   downloadWhisperModel: (modelName: string) => Promise<void>
+  cancelWhisperDownload: () => Promise<void>
   setWhisperModel: (name: string) => Promise<void>
   listWhisperModels: () => Promise<WhisperModelInfo[]>
   getWhisperLang: () => Promise<string>

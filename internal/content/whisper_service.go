@@ -18,6 +18,7 @@ import (
 
 	"aling-go/internal/config"
 	"aling-go/internal/proc"
+	"aling-go/internal/system"
 	"aling-go/internal/tools"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -42,10 +43,11 @@ var whisperModels = []struct {
 	{"tiny", "ggml-tiny.bin", "75MB", "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21"},
 	{"base", "ggml-base.bin", "142MB", "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe"},
 	{"small", "ggml-small.bin", "466MB", "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b"},
+	{"turbo", "ggml-large-v3-turbo.bin", "1.6GB", "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69"},
 	{"large", "ggml-large-v3.bin", "3.1GB", "64d182b440b98d5203c4f9bd541544d84c605196c4f7b845dfa11fb23594d1e2"},
 }
 
-// 下载源按优先级排序，逐一尝试；tmp 文件保留以支持断点续传
+// 下载源按优先级排序，逐一尝试；失败或取消保留 tmp，下次下载从头覆盖
 var whisperModelSources = []struct {
 	Name string
 	Base string
@@ -76,6 +78,7 @@ type WhisperService struct {
 	whisperLang string
 	dlMu        sync.Mutex
 	dlActive    bool
+	dlCancel    context.CancelFunc
 	dlProgress  int
 	dlModel     string
 
@@ -845,14 +848,18 @@ func (s *WhisperService) DownloadWhisperModel(modelName string) error {
 		s.dlMu.Unlock()
 		return fmt.Errorf("download already in progress")
 	}
+	ctx, cancel := context.WithCancel(context.Background())
 	s.dlActive = true
+	s.dlCancel = cancel
 	s.dlModel = modelName
 	s.dlProgress = 0
 	s.dlMu.Unlock()
 
 	cleanup := func() {
+		cancel()
 		s.dlMu.Lock()
 		s.dlActive = false
+		s.dlCancel = nil
 		s.dlProgress = -1
 		s.dlModel = ""
 		s.dlMu.Unlock()
@@ -866,18 +873,32 @@ func (s *WhisperService) DownloadWhisperModel(modelName string) error {
 	}
 	fetch := func(url, tmpPath string) error {
 		s.app.Logger.Info("downloading whisper model", "url", url, "model", modelName)
-		if err := s.downloadFromURL(url, tmpPath); err != nil {
+		if err := s.downloadFromURL(ctx, url, tmpPath); err != nil {
+			if ctx.Err() != nil {
+				return err
+			}
 			s.app.Logger.Info("download source failed, trying next", "url", url, "error", err)
 			return err
 		}
 		return nil
 	}
-	return s.downloadModel(modelName, urls, fetch)
+	return s.downloadModel(ctx, modelName, urls, fetch)
+}
+
+// CancelDownloadWhisperModel 取消正在进行的模型下载。没有下载任务时是空操作。
+// 取消后临时文件仍留在磁盘上，下次下载会被从头覆盖。
+func (s *WhisperService) CancelDownloadWhisperModel() {
+	s.dlMu.Lock()
+	cancel := s.dlCancel
+	s.dlMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 }
 
 // downloadModel 依次尝试各个下载地址。只有校验通过且重命名成功后才会切换当前模型，
 // 避免下载失败后 WhisperStatus 与转录仍指向一个不存在的模型文件。
-func (s *WhisperService) downloadModel(modelName string, urls []string, fetch func(url, tmpPath string) error) error {
+func (s *WhisperService) downloadModel(ctx context.Context, modelName string, urls []string, fetch func(url, tmpPath string) error) error {
 	modelFile := s.modelFileFor(modelName)
 	modelDir := filepath.Join(s.dataDir, "whisper-models")
 	_ = os.MkdirAll(modelDir, 0755)
@@ -886,7 +907,13 @@ func (s *WhisperService) downloadModel(modelName string, urls []string, fetch fu
 
 	var lastErr error
 	for _, url := range urls {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if err := fetch(url, tmpPath); err != nil {
+			if ctx.Err() != nil {
+				return err
+			}
 			lastErr = err
 			continue
 		}
@@ -905,73 +932,81 @@ func (s *WhisperService) downloadModel(modelName string, urls []string, fetch fu
 	return fmt.Errorf("all download sources failed: %w", lastErr)
 }
 
-// downloadFromURL 下载到 tmpPath；已存在 tmp 时用 Range 断点续传，失败保留 tmp
-func (s *WhisperService) downloadFromURL(url, tmpPath string) error {
-	var offset int64
-	if fi, err := os.Stat(tmpPath); err == nil {
-		offset = fi.Size()
-	}
+// whisperHTTPTransport 沿用项目统一的代理策略：环境变量优先，未设置时回退到
+// 系统代理（macOS SystemConfiguration / Windows WinINET）。从 Finder 启动的 GUI
+// 应用没有 shell 代理环境变量，不接 system.ProxyFunc 会直连导致下载很慢或失败。
+func whisperHTTPTransport() *http.Transport {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = system.ProxyFunc()
+	return transport
+}
 
-	req, err := http.NewRequest("GET", url, nil)
+// downloadFromURL 单连接下载到 tmpPath；失败或取消均保留 tmp 文件，下次从头下载。
+func (s *WhisperService) downloadFromURL(ctx context.Context, url, tmpPath string) error {
+	client := &http.Client{Transport: whisperHTTPTransport(), Timeout: 30 * 60 * 1e9}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return err
 	}
-	if offset > 0 {
-		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", offset))
-	}
-	client := &http.Client{Timeout: 30 * 60 * 1e9}
 	resp, err := client.Do(req)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
-
-	var out *os.File
-	switch {
-	case offset > 0 && resp.StatusCode == http.StatusPartialContent:
-		out, err = os.OpenFile(tmpPath, os.O_WRONLY|os.O_APPEND, 0600)
-	case resp.StatusCode == http.StatusOK:
-		offset = 0
-		out, err = os.Create(tmpPath)
-	default:
+	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("unexpected status: %s", resp.Status)
 	}
+
+	out, err := os.Create(tmpPath)
 	if err != nil {
 		return err
 	}
+	defer out.Close()
 
-	total := resp.ContentLength + offset
-	downloaded := offset
+	total := resp.ContentLength
+	var done int64
 	buf := make([]byte, 32*1024)
-
 	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		n, rerr := resp.Body.Read(buf)
 		if n > 0 {
 			if _, werr := out.Write(buf[:n]); werr != nil {
-				out.Close()
 				return fmt.Errorf("write error: %w", werr)
 			}
-			downloaded += int64(n)
-			if total > 0 {
-				pct := int(downloaded * 100 / total)
-				if pct > 100 {
-					pct = 100
-				}
-				s.dlMu.Lock()
-				s.dlProgress = pct
-				s.dlMu.Unlock()
-				s.app.Event.Emit("whisper:download-progress", pct)
-			}
+			done += int64(n)
+			s.emitDownloadProgress(done, total)
 		}
 		if rerr == io.EOF {
-			break
+			return nil
 		}
 		if rerr != nil {
-			out.Close()
 			return rerr
 		}
 	}
-	return out.Close()
+}
+
+// emitDownloadProgress 只在整数百分比变化时更新并 emit，避免每读 32KB 就发一次跨进程事件
+// （1.6GB 文件会有约 5 万次无意义通知，拖慢 UI）。
+func (s *WhisperService) emitDownloadProgress(done, total int64) {
+	if total <= 0 {
+		return
+	}
+	pct := int(done * 100 / total)
+	if pct > 100 {
+		pct = 100
+	}
+	s.dlMu.Lock()
+	if s.dlProgress == pct {
+		s.dlMu.Unlock()
+		return
+	}
+	s.dlProgress = pct
+	s.dlMu.Unlock()
+	if s.app != nil {
+		s.app.Event.Emit("whisper:download-progress", pct)
+	}
 }
 
 func verifyModelSHA256(path, modelFile string) error {
