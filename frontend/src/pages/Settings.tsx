@@ -122,7 +122,7 @@ export default function SettingsPage() {
           </p>
         </header>
 
-        <div ref={contentRef} className="min-h-0 flex-1 overflow-y-auto pb-16 pr-6">
+        <div ref={contentRef} className="min-h-0 flex-1 overflow-y-auto pr-6">
           <div
             key={pathname}
             className="max-w-3xl animate-in fade-in-0 slide-in-from-bottom-1 duration-200 ease-out"

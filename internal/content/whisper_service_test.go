@@ -1,8 +1,12 @@
 package content
 
 import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -40,6 +44,52 @@ func TestListWhisperModelsReturnsTypedList(t *testing.T) {
 	}
 }
 
+func TestWhisperHTTPTransportUsesProxyFunc(t *testing.T) {
+	transport := whisperHTTPTransport()
+	if transport.Proxy == nil {
+		t.Fatal("Whisper 下载的 transport 应配置代理函数（环境变量优先，回退系统代理）")
+	}
+	// 必须是独立 clone，不能改到全局 DefaultTransport 上影响其他 HTTP 客户端
+	if defaultTransport, ok := http.DefaultTransport.(*http.Transport); ok && transport == defaultTransport {
+		t.Fatal("不应直接复用全局 DefaultTransport")
+	}
+}
+
+func TestTurboModelAvailable(t *testing.T) {
+	s := &WhisperService{dataDir: t.TempDir()}
+
+	if got := s.modelFileFor("turbo"); got != "ggml-large-v3-turbo.bin" {
+		t.Fatalf("turbo 模型文件 = %s, want ggml-large-v3-turbo.bin", got)
+	}
+
+	var found bool
+	for _, m := range s.ListWhisperModels() {
+		if m.Name == "turbo" {
+			found = true
+			if m.File != "ggml-large-v3-turbo.bin" {
+				t.Fatalf("列表中的 turbo 文件 = %s", m.File)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("turbo 应出现在可选模型列表中")
+	}
+
+	// 校验条目里的 SHA256 有效，避免下载后校验永远失败
+	var want string
+	for _, m := range whisperModels {
+		if m.Name == "turbo" {
+			want = m.SHA256
+		}
+	}
+	if len(want) != sha256.Size*2 {
+		t.Fatalf("turbo 的 SHA256 长度非法: %q", want)
+	}
+	if _, err := hex.DecodeString(want); err != nil {
+		t.Fatalf("turbo 的 SHA256 不是合法十六进制: %v", err)
+	}
+}
+
 func TestGetDownloadProgressReturnsTypedState(t *testing.T) {
 	s := &WhisperService{dataDir: t.TempDir(), dlProgress: -1}
 	if got := s.GetDownloadProgress(); got != nil {
@@ -65,7 +115,7 @@ func TestDownloadModelKeepsCurrentModelOnChecksumFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err := s.downloadModel("base", []string{"https://example.invalid/ggml-base.bin"}, func(_, tmpPath string) error {
+	err := s.downloadModel(context.Background(), "base", []string{"https://example.invalid/ggml-base.bin"}, func(_, tmpPath string) error {
 		return os.WriteFile(tmpPath, []byte("corrupted"), 0600)
 	})
 	if err == nil {
@@ -78,6 +128,62 @@ func TestDownloadModelKeepsCurrentModelOnChecksumFailure(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(modelDir, "ggml-base.bin")); err == nil {
 		t.Fatal("校验失败不应安装模型文件")
 	}
+}
+
+func TestDownloadModelCancelStopsAndKeepsTmp(t *testing.T) {
+	dir := t.TempDir()
+	s := &WhisperService{dataDir: dir, dlProgress: -1, modelFile: "ggml-tiny.bin"}
+	ctx, cancel := context.WithCancel(context.Background())
+
+	modelDir := filepath.Join(dir, "whisper-models")
+	if err := os.MkdirAll(modelDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	tmpPath := filepath.Join(modelDir, "ggml-base.bin.tmp")
+	if err := os.WriteFile(tmpPath, []byte("partial"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	fetchCalls := 0
+	err := s.downloadModel(ctx, "base", []string{
+		"https://example.invalid/first",
+		"https://example.invalid/second",
+	}, func(_, _ string) error {
+		fetchCalls++
+		cancel()
+		return context.Canceled
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("取消应返回 context.Canceled, got %v", err)
+	}
+	if fetchCalls != 1 {
+		t.Fatalf("取消后不应再尝试下一个下载源, fetchCalls=%d", fetchCalls)
+	}
+	if _, statErr := os.Stat(tmpPath); statErr != nil {
+		t.Fatalf("取消后应保留 .tmp（下次下载从头覆盖）: %v", statErr)
+	}
+	if _, statErr := os.Stat(filepath.Join(modelDir, "ggml-base.bin")); statErr == nil {
+		t.Fatal("取消后不应安装模型文件")
+	}
+}
+
+func TestCancelDownloadWhisperModel(t *testing.T) {
+	s := &WhisperService{dlProgress: -1}
+	// 无任务时是空操作
+	s.CancelDownloadWhisperModel()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s.dlActive = true
+	s.dlCancel = cancel
+	s.dlModel = "turbo"
+	s.dlProgress = 30
+
+	s.CancelDownloadWhisperModel()
+	if ctx.Err() == nil {
+		t.Fatal("取消应触发关联的 context")
+	}
+	// cleanup 由 DownloadWhisperModel 负责，这里只验证 cancel 被调用
 }
 
 func TestParseWhisperSegmentLine(t *testing.T) {
