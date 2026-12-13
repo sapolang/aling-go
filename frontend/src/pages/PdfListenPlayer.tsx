@@ -31,7 +31,6 @@ import ArticleAIPanel, { type ArticleAIPanelTarget } from '@/components/ArticleA
 import ListeningStage from '@/components/ListeningStage'
 import { VocabExtractPanel } from '@/components/VocabExtractPanel'
 import WordHoverCard from '@/components/WordHoverCard'
-import WordLookupModal from '@/components/WordLookupModal'
 import { showToast } from '@/components/feedback'
 import { useListeningTranslation } from '@/hooks/useListeningTranslation'
 import { usePdfReadAloud } from '@/hooks/usePdfReadAloud'
@@ -186,7 +185,7 @@ export default function PdfListenPlayer() {
     ? paragraphs[index].firstSentence + sentenceIndex
     : 0
 
-  // 打开文档：读取原 PDF 字节，用 pdf.js 渲染并提取句子位置。
+  // 打开文档：读取原 PDF 字节，用 EmbedPDF（PDFium）提取文本与句子位置。
   useEffect(() => {
     let cancelled = false
     progressPathRef.current = path
@@ -251,7 +250,7 @@ export default function PdfListenPlayer() {
 
     return () => {
       cancelled = true
-      // 重新解析或切换文档时释放上一份 pdf.js 资源
+      // 重新解析或切换文档时释放上一份 PDFium 文档资源
       const previous = readerRef.current
       readerRef.current = null
       if (previous) void previous.dispose()
@@ -582,11 +581,10 @@ export default function PdfListenPlayer() {
         {Array.from({ length: reader.pageCount }, (_, i) => i + 1).map((pageNo) => (
           <PdfPageView
             key={`${sourceKey}-${pageNo}`}
-            pdf={reader.pdf}
+            doc={reader.doc}
             pageNumber={pageNo}
             scale={scale}
             sentences={sentencesByPage.get(pageNo) ?? []}
-            items={reader.items}
             wordHover={wordHover}
           />
         ))}
@@ -634,18 +632,6 @@ export default function PdfListenPlayer() {
           onMouseLeave={wordHover.scheduleHideHover}
         />
       )}
-      {stage === 'read' && wordHover.showLookup && (
-        <WordLookupModal
-          word={wordHover.selectedWord}
-          sentence={wordHover.currentSentence}
-          onClose={wordHover.closeLookup}
-          onAskAI={(word, sentence) => {
-            wordHover.closeLookup()
-            setAiTarget({ text: word, context: sentence })
-          }}
-        />
-      )}
-
       <ArticleAIPanel
         key={`${aiTarget?.text ?? ''}\u0000${aiTarget?.context ?? ''}`}
         target={aiTarget}

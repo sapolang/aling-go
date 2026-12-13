@@ -30,7 +30,8 @@ interface UseTextWordHoverOptions {
 
 /**
  * 与播放页字幕相同的悬停查词交互，但不依赖播放器 store / media 元素。
- * 提取成独立 hook 后，PDF 精听页可以复用 WordHoverCard 与 WordLookupModal。
+ * 提取成独立 hook 后，PDF 精听页只复用 WordHoverCard 做悬停查词；
+ * 点击详情弹窗（showLookup/handleWordClick 等）仍供网页阅读器等页面使用。
  */
 export function useTextWordHover({
   isSavedWord = () => false,

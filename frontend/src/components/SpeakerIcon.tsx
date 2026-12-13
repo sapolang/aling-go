@@ -1,3 +1,5 @@
+import './SpeakerIcon.css'
+
 interface SpeakerIconProps {
   /** 正在朗读时让喇叭的声波弧线依次闪动 */
   speaking: boolean
