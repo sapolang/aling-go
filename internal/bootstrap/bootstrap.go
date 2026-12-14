@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	goRuntime "runtime"
@@ -49,21 +50,29 @@ func Run(cfg Config) {
 		fatal("get config dir: %v", err)
 	}
 
+	logger, closeLog, logPath := newLogger(dataDir)
+	defer closeLog()
+	logger.Info("app starting", "version", cfg.AppVersion, "dataDir", dataDir, "logFile", logPath)
+
 	if err := core.Init(dataDir); err != nil {
+		logger.Error("app init failed", "error", err)
 		fatal("app init: %v", err)
 	}
 	defer core.Close()
 
-	app := application.New(newAppOptions(cfg.Assets))
+	app := application.New(newAppOptions(cfg.Assets, logger))
 	store := config.New(dataDir, app.Logger)
 	registerServices(app, dataDir, store, cfg.AppVersion, cfg.Assets)
 
 	win := newMainWindow(app)
 	setupTray(app, win, cfg.TrayIcon)
+	logger.Info("app ready")
 
 	if err := app.Run(); err != nil {
+		logger.Error("app run failed", "error", err)
 		fatal("run: %v", err)
 	}
+	logger.Info("app exited")
 }
 
 // DataDir 返回应用数据目录，供 GUI 启动与 tool 子命令共用。
@@ -107,9 +116,10 @@ func fatal(format string, args ...any) {
 	os.Exit(1)
 }
 
-func newAppOptions(assets embed.FS) application.Options {
+func newAppOptions(assets embed.FS, logger *slog.Logger) application.Options {
 	return application.Options{
-		Name: "语练",
+		Name:   "语练",
+		Logger: logger,
 		Assets: application.AssetOptions{
 			Handler: application.AssetFileServerFS(assets),
 		},

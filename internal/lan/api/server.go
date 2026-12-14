@@ -93,9 +93,6 @@ type failState struct {
 type Server struct {
 	deps Deps
 
-	// useHTTPS 由上层注入，决定登录 Cookie 是否带 Secure。
-	useHTTPS func() bool
-
 	authMu     sync.RWMutex
 	code       string
 	signingKey []byte
@@ -117,12 +114,9 @@ type transcribeJob struct {
 }
 
 // New 创建白名单接口服务。useHTTPS 为 nil 时按 HTTP 处理。
-func New(deps Deps, useHTTPS func() bool) *Server {
-	if useHTTPS == nil {
-		useHTTPS = func() bool { return false }
-	}
+func New(deps Deps) *Server {
 	return &Server{
-		deps: deps, useHTTPS: useHTTPS,
+		deps:           deps,
 		fails:          make(map[string]*failState),
 		transcribeJobs: make(map[string]*transcribeJob),
 	}
@@ -338,14 +332,13 @@ func (s *Server) HandleAuth(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.clearFails(ip)
-	// Secure 只在 HTTPS 模式设置；HTTP 下带 Secure 的 Cookie 会被浏览器丢弃，
-	// 导致访问码登录始终不生效。SameSite=Strict 在两种模式下都保留。
-	http.SetCookie(w, &http.Cookie{ //nolint:gosec // HTTP 内网模式必须 Secure=false，Cookie 仍为 HttpOnly + SameSite=Strict
+	// 内网 HTTP 服务不能设 Secure，否则浏览器会丢弃 Cookie，访问码登录始终不生效。
+	http.SetCookie(w, &http.Cookie{ //nolint:gosec // HTTP 内网模式Secure=false，Cookie 仍为 HttpOnly + SameSite=Strict
 		Name:     AuthCookieName,
 		Value:    s.issueToken(),
 		Path:     "/",
 		HttpOnly: true,
-		Secure:   s.useHTTPS(),
+		Secure:   false,
 		SameSite: http.SameSiteStrictMode,
 		MaxAge:   authMaxAge,
 	})
@@ -364,7 +357,7 @@ func (s *Server) HandleLogout(w http.ResponseWriter, r *http.Request) {
 		Value:    "",
 		Path:     "/",
 		HttpOnly: true,
-		Secure:   s.useHTTPS(),
+		Secure:   false,
 		SameSite: http.SameSiteStrictMode,
 		MaxAge:   -1,
 		Expires:  time.Unix(0, 0),

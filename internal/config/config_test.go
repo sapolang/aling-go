@@ -161,31 +161,6 @@ func TestUpdateMethodsPersistAcrossReload(t *testing.T) {
 	}
 }
 
-func TestLANUseHTTPSDefaultsToTrue(t *testing.T) {
-	// 首次启动没有 settings.json：默认使用 HTTPS，避免访问码与媒体明文传输。
-	dir := t.TempDir()
-	if got := New(dir, testLogger()).Settings().LANUseHTTPS; !got {
-		t.Fatal("首次启动应默认启用 HTTPS")
-	}
-
-	// 旧文件缺少字段时同样按 HTTPS 处理。
-	writeFile(t, dir, settingsFile, `{"lanEnabled":true,"lanPort":8787}`)
-	if got := New(dir, testLogger()).Settings().LANUseHTTPS; !got {
-		t.Fatal("settings.json 缺少 lanUseHttps 字段时应默认启用 HTTPS")
-	}
-
-	// 显式选择 HTTP（不安全模式）时必须保留，不能每次启动被改回 HTTPS。
-	writeFile(t, dir, settingsFile, `{"lanUseHttps":false}`)
-	if got := New(dir, testLogger()).Settings().LANUseHTTPS; got {
-		t.Fatal("显式 lanUseHttps=false 应保留")
-	}
-
-	writeFile(t, dir, settingsFile, `{"lanUseHttps":true}`)
-	if got := New(dir, testLogger()).Settings().LANUseHTTPS; !got {
-		t.Fatal("显式 lanUseHttps=true 应保留")
-	}
-}
-
 func TestLANSettingsPersistAcrossReload(t *testing.T) {
 	dir := t.TempDir()
 	s := New(dir, testLogger())
@@ -198,9 +173,6 @@ func TestLANSettingsPersistAcrossReload(t *testing.T) {
 	if err := s.UpdateSettings(func(st *Settings) {
 		st.LANEnabled = true
 		st.LANPort = 8787
-		st.LANPublicURL = "https://aling.example.com:8787"
-		st.LANCertFile = "/data/certs/fullchain.pem"
-		st.LANKeyFile = "/data/certs/privkey.pem"
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -213,11 +185,8 @@ func TestLANSettingsPersistAcrossReload(t *testing.T) {
 
 	reloaded := New(dir, testLogger())
 	st := reloaded.Settings()
-	if !st.LANEnabled || st.LANPort != 8787 || st.LANPublicURL != "https://aling.example.com:8787" {
+	if !st.LANEnabled || st.LANPort != 8787 {
 		t.Fatalf("LAN 设置未持久化: %+v", st)
-	}
-	if st.LANCertFile != "/data/certs/fullchain.pem" || st.LANKeyFile != "/data/certs/privkey.pem" {
-		t.Fatalf("证书路径未持久化: %+v", st)
 	}
 	se := reloaded.Secrets()
 	if se.LANAccessCode != "ABC23456" || se.LANSigningKey != "c2lnbmluZ2tleQ" {

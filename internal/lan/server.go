@@ -1,12 +1,9 @@
-// Package lan 提供手机通过 HTTPS 访问桌面内容的独立服务。
-// 它复用 content/study 的现有 service，只暴露白名单 API；TLS 证书由用户侧
-// acme.sh 申请并自动续期，本包只读取 PEM 文件并在续期后热加载。
+// Package lan 提供手机通过内网 HTTP 访问桌面内容的独立服务。
+// 它复用 content/study 的现有 service，只暴露白名单 API。
 package lan
 
 import (
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -14,8 +11,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,19 +23,14 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
-const (
-	defaultPort        = 8787
-	defaultCertDirName = "certs"
-	defaultCertName    = "fullchain.pem"
-	defaultKeyName     = "privkey.pem"
-)
+const defaultPort = 8787
 
 // Deps 是内网服务复用的现有业务 service，转交给 api 子包。
 type Deps = api.Deps
 
 // Service 管理内网服务的生命周期与配置。
 // 它不是桌面 UI 的数据源，只把已注册 service 的能力以白名单方式暴露给手机；
-// 具体接口与认证由 api 子包实现，本包负责监听、TLS、静态资源与设置页调用。
+// 具体接口与认证由 api 子包实现，本包负责监听、静态资源与设置页调用。
 type Service struct {
 	logger  *slog.Logger
 	dataDir string
@@ -53,8 +43,6 @@ type Service struct {
 	server   *http.Server
 	listener net.Listener
 	addr     string
-
-	certLoader *certLoader
 }
 
 // Result 是设置页调用的通用返回结果。
@@ -66,14 +54,8 @@ type Result struct {
 // LANStatus 是设置页展示的当前状态。
 type LANStatus struct {
 	Enabled       bool   `json:"enabled"`
-	UseHTTPS      bool   `json:"useHttps"`
 	Port          int    `json:"port"`
-	PublicURL     string `json:"publicUrl"`
 	LocalAddress  string `json:"localAddress"`
-	CertFile      string `json:"certFile"`
-	KeyFile       string `json:"keyFile"`
-	CertExists    bool   `json:"certExists"`
-	CertExpiry    string `json:"certExpiry,omitempty"`
 	AccessCodeSet bool   `json:"accessCodeSet"`
 	Running       bool   `json:"running"`
 }
@@ -89,9 +71,7 @@ func NewService(logger *slog.Logger, dataDir string, store *config.Store, assets
 		store:   store,
 		assets:  assets,
 		media:   deps.Media,
-		apiSvc: api.New(deps, func() bool {
-			return store.Settings().LANUseHTTPS
-		}),
+		apiSvc:  api.New(deps),
 	}
 	// SetCredentials 内部完成签名密钥解码并清空失败计数；访问码留空为免认证，
 	// 访问码非空但密钥缺失/损坏时才 fail-closed 清空，这里提示用户重新生成。
@@ -99,14 +79,13 @@ func NewService(logger *slog.Logger, dataDir string, store *config.Store, assets
 	if secrets.LANAccessCode != "" && s.apiSvc.CurrentCode() == "" {
 		logger.Warn("LAN 访问码已失效：签名密钥缺失或损坏，请在设置页重新生成访问码")
 	}
-	s.certLoader = newCertLoader(s.certPaths())
 	return s
 }
 
 func (s *Service) ServiceStartup(ctx context.Context, options application.ServiceOptions) error {
 	if s.store.Settings().LANEnabled {
 		if err := s.start(); err != nil {
-			// 证书缺失/端口占用不应阻止桌面应用启动
+			// 端口占用等不应阻止桌面应用启动
 			s.logger.Warn("lan service not started", "error", err)
 		}
 	}
@@ -118,20 +97,7 @@ func (s *Service) ServiceShutdown() error {
 	return nil
 }
 
-func (s *Service) certPaths() (string, string) {
-	st := s.store.Settings()
-	certFile, keyFile := st.LANCertFile, st.LANKeyFile
-	if certFile == "" {
-		certFile = filepath.Join(s.dataDir, defaultCertDirName, defaultCertName)
-	}
-	if keyFile == "" {
-		keyFile = filepath.Join(s.dataDir, defaultCertDirName, defaultKeyName)
-	}
-	return certFile, keyFile
-}
-
-// start 按当前协议启动服务：默认 HTTPS，需要有效证书；用户显式选择
-// 不安全模式时才以明文 HTTP 监听。
+// start 以明文 HTTP 启动内网服务。
 func (s *Service) start() error {
 	st := s.store.Settings()
 	port := st.LANPort
@@ -157,52 +123,19 @@ func (s *Service) start() error {
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
-	if st.LANUseHTTPS {
-		certFile, keyFile := s.certPaths()
-		if _, err := os.Stat(certFile); err != nil {
-			_ = listener.Close()
-			return fmt.Errorf("证书文件不存在: %s", certFile)
-		}
-		if _, err := os.Stat(keyFile); err != nil {
-			_ = listener.Close()
-			return fmt.Errorf("私钥文件不存在: %s", keyFile)
-		}
-		loader := newCertLoader(certFile, keyFile)
-		if _, err := loader.certificate(nil); err != nil {
-			_ = listener.Close()
-			return fmt.Errorf("加载证书: %w", err)
-		}
-		tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: loader.GetCertificate}
-		server.TLSConfig = tlsCfg
+	s.mu.Lock()
+	s.server = server
+	s.listener = listener
+	s.addr = addr
+	s.mu.Unlock()
 
-		s.mu.Lock()
-		s.server = server
-		s.listener = listener
-		s.addr = addr
-		s.certLoader = loader
-		s.mu.Unlock()
-
-		go func() {
-			if err := server.Serve(tls.NewListener(listener, tlsCfg)); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				s.logger.Error("lan server stopped", "error", err)
-			}
-		}()
-	} else {
-		s.mu.Lock()
-		s.server = server
-		s.listener = listener
-		s.addr = addr
-		s.certLoader = nil
-		s.mu.Unlock()
-
-		go func() {
-			if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				s.logger.Error("lan server stopped", "error", err)
-			}
-		}()
-		s.logger.Warn("lan service running without HTTPS: access code and media are unencrypted", "addr", addr)
-	}
-	s.logger.Info("lan service started", "addr", addr, "https", st.LANUseHTTPS)
+	go func() {
+		if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			s.logger.Error("lan server stopped", "error", err)
+		}
+	}()
+	s.logger.Warn("lan service running over HTTP: access code and media are unencrypted", "addr", addr)
+	s.logger.Info("lan service started", "addr", addr)
 	return nil
 }
 
@@ -308,34 +241,21 @@ func (s *Service) serveAsset(w http.ResponseWriter, r *http.Request) {
 
 func (s *Service) Status() LANStatus {
 	st := s.store.Settings()
-	certFile, keyFile := s.certPaths()
 	status := LANStatus{
 		Enabled:       st.LANEnabled,
-		UseHTTPS:      st.LANUseHTTPS,
 		Port:          st.LANPort,
-		PublicURL:     st.LANPublicURL,
-		CertFile:      certFile,
-		KeyFile:       keyFile,
 		AccessCodeSet: s.currentCode() != "",
 	}
 	if status.Port <= 0 {
 		status.Port = defaultPort
 	}
-	scheme := "http://"
-	if status.UseHTTPS {
-		scheme = "https://"
-	}
 	if ip, err := firstLANIPv4(); err == nil {
-		status.LocalAddress = scheme + net.JoinHostPort(ip, strconv.Itoa(status.Port))
-	}
-	if info, err := os.Stat(certFile); err == nil {
-		status.CertExists = true
-		status.CertExpiry = info.ModTime().Format(time.RFC3339)
+		status.LocalAddress = "http://" + net.JoinHostPort(ip, strconv.Itoa(status.Port))
 	}
 	s.mu.RLock()
 	status.Running = s.server != nil
 	if s.addr != "" {
-		status.LocalAddress = scheme + s.addr
+		status.LocalAddress = "http://" + s.addr
 	}
 	s.mu.RUnlock()
 	return status
@@ -371,63 +291,33 @@ func (s *Service) SetPort(port int) Result {
 	if port <= 0 || port > 65535 {
 		return Result{Error: "端口必须在 1-65535 之间"}
 	}
+	oldPort := s.store.Settings().LANPort
 	s.mu.RLock()
 	running := s.server != nil
 	s.mu.RUnlock()
-	if running {
-		return Result{Error: "请先关闭服务再修改端口"}
+
+	if !running {
+		if err := s.store.UpdateSettings(func(st *config.Settings) { st.LANPort = port }); err != nil {
+			return Result{Error: err.Error()}
+		}
+		return Result{OK: true}
 	}
+
+	// 运行中：停掉旧服务，用新端口重启。新端口若被占用则回滚到旧端口并恢复服务，
+	// 避免"配置已改但服务停在旧端口"导致二维码指向错地址。
+	s.stop()
 	if err := s.store.UpdateSettings(func(st *config.Settings) { st.LANPort = port }); err != nil {
+		_ = s.start()
 		return Result{Error: err.Error()}
 	}
-	return Result{OK: true}
-}
-
-func (s *Service) SetPublicURL(url string) Result {
-	url = strings.TrimSpace(url)
-	if url != "" && !strings.HasPrefix(url, "http://") && !strings.HasPrefix(url, "https://") {
-		return Result{Error: "访问地址必须以 http:// 或 https:// 开头"}
-	}
-	if err := s.store.UpdateSettings(func(st *config.Settings) { st.LANPublicURL = url }); err != nil {
-		return Result{Error: err.Error()}
-	}
-	return Result{OK: true}
-}
-
-// SetUseHTTPS 切换访问协议。默认使用 HTTPS；切到 HTTP 属于显式的
-// 「不安全模式」，访问码与媒体会明文传输且浏览器不注册 Service Worker，
-// PWA 安装不可用。运行中的切换需先关闭服务，避免 Cookie 的 Secure
-// 属性与当前协议不一致导致登录失效。
-func (s *Service) SetUseHTTPS(use bool) Result {
-	s.mu.RLock()
-	running := s.server != nil
-	s.mu.RUnlock()
-	if running {
-		return Result{Error: "请先关闭服务再切换协议"}
-	}
-	if use {
-		certFile, keyFile := s.certPaths()
-		if _, err := os.Stat(certFile); err != nil {
-			return Result{Error: "HTTPS 需要证书，请先放置 fullchain.pem"}
+	if err := s.start(); err != nil {
+		if rbErr := s.store.UpdateSettings(func(st *config.Settings) { st.LANPort = oldPort }); rbErr != nil {
+			s.logger.Error("端口切换失败后回滚配置失败", "error", rbErr)
 		}
-		if _, err := os.Stat(keyFile); err != nil {
-			return Result{Error: "HTTPS 需要私钥，请先放置 privkey.pem"}
+		if rbErr := s.start(); rbErr != nil {
+			s.logger.Error("端口切换失败后恢复旧服务失败", "error", rbErr)
 		}
-	}
-	if err := s.store.UpdateSettings(func(st *config.Settings) { st.LANUseHTTPS = use }); err != nil {
-		return Result{Error: err.Error()}
-	}
-	return Result{OK: true}
-}
-
-func (s *Service) SetCertPaths(certFile, keyFile string) Result {
-	certFile = strings.TrimSpace(certFile)
-	keyFile = strings.TrimSpace(keyFile)
-	if err := s.store.UpdateSettings(func(st *config.Settings) {
-		st.LANCertFile = certFile
-		st.LANKeyFile = keyFile
-	}); err != nil {
-		return Result{Error: err.Error()}
+		return Result{Error: fmt.Sprintf("端口 %d 启动失败，已恢复到原端口：%v", port, err)}
 	}
 	return Result{OK: true}
 }
@@ -521,70 +411,4 @@ func firstLANIPv4() (string, error) {
 func isPrivateIPv4(ip net.IP) bool {
 	return ip[0] == 10 || (ip[0] == 172 && ip[1] >= 16 && ip[1] <= 31) ||
 		(ip[0] == 192 && ip[1] == 168)
-}
-
-// certLoader 在每次握手时检查证书文件 mtime，续期覆盖后自动生效，无需重启。
-type certLoader struct {
-	mu       sync.Mutex
-	certFile string
-	keyFile  string
-	modTime  time.Time
-	pair     *tls.Certificate
-}
-
-func newCertLoader(certFile, keyFile string) *certLoader {
-	return &certLoader{certFile: certFile, keyFile: keyFile}
-}
-
-func (l *certLoader) certificate(_ *tls.ClientHelloInfo) (*tls.Certificate, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	certStat, err := os.Stat(l.certFile)
-	if err != nil {
-		return nil, err
-	}
-	keyStat, err := os.Stat(l.keyFile)
-	if err != nil {
-		return nil, err
-	}
-	mod := certStat.ModTime()
-	if keyStat.ModTime().After(mod) {
-		mod = keyStat.ModTime()
-	}
-	if l.pair != nil && mod.Equal(l.modTime) {
-		return l.pair, nil
-	}
-	pair, err := tls.LoadX509KeyPair(l.certFile, l.keyFile)
-	if err != nil {
-		return nil, err
-	}
-	if err := checkCertValidity(&pair, time.Now()); err != nil {
-		return nil, err
-	}
-	l.pair = &pair
-	l.modTime = mod
-	return l.pair, nil
-}
-
-func (l *certLoader) GetCertificate(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
-	return l.certificate(hello)
-}
-
-// checkCertValidity 拒绝尚未生效或已过期的证书。acme.sh 续期失败时，
-// 宁可让服务不启动，也不要让手机拿到浏览器会报安全警告的过期证书。
-func checkCertValidity(pair *tls.Certificate, now time.Time) error {
-	if len(pair.Certificate) == 0 {
-		return errors.New("证书链为空")
-	}
-	leaf, err := x509.ParseCertificate(pair.Certificate[0])
-	if err != nil {
-		return fmt.Errorf("解析证书: %w", err)
-	}
-	if now.Before(leaf.NotBefore) {
-		return fmt.Errorf("证书尚未生效: %s", leaf.NotBefore.Format(time.RFC3339))
-	}
-	if now.After(leaf.NotAfter) {
-		return fmt.Errorf("证书已过期: %s", leaf.NotAfter.Format(time.RFC3339))
-	}
-	return nil
 }

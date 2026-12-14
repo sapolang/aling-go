@@ -14,14 +14,7 @@ const testSigningKey = "dGVzdC1zaWduaW5nLWtleS1ub3QtZm9yLXByb2R1Y3Rpb24"
 
 func newTestService(t *testing.T) *Server {
 	t.Helper()
-	s := New(Deps{}, nil)
-	s.SetCredentials("ABC23456", testSigningKey)
-	return s
-}
-
-func newTestServiceWithHTTPS(t *testing.T) *Server {
-	t.Helper()
-	s := New(Deps{}, func() bool { return true })
+	s := New(Deps{})
 	s.SetCredentials("ABC23456", testSigningKey)
 	return s
 }
@@ -54,7 +47,7 @@ func TestInvalidSigningKeyFailsClosed(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			s := New(Deps{}, nil)
+			s := New(Deps{})
 			s.SetCredentials("ABC23456", tc.key)
 			if got := s.CurrentCode(); got != "" {
 				t.Fatalf("无效签名密钥时访问码应被清空, got %q", got)
@@ -78,7 +71,7 @@ func TestInvalidSigningKeyFailsClosed(t *testing.T) {
 	}
 
 	// 访问码留空是用户主动选择的免认证模式，与密钥损坏导致的 fail-closed 不同。
-	s := New(Deps{}, nil)
+	s := New(Deps{})
 	s.SetCredentials("", testSigningKey)
 	if !s.AuthDisabled() {
 		t.Fatal("访问码留空应进入免认证模式")
@@ -133,29 +126,6 @@ func TestAuthHandlerSuccessAndCookie(t *testing.T) {
 	}
 }
 
-func TestAuthHandlerCookieSecureInHTTPSMode(t *testing.T) {
-	s := newTestServiceWithHTTPS(t)
-	req := httptest.NewRequest(http.MethodPost, "/api/auth", strings.NewReader(`{"code":"ABC23456"}`))
-	req.Header.Set("Content-Type", "application/json")
-	rec := httptest.NewRecorder()
-	s.HandleAuth(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
-	}
-	var found bool
-	for _, c := range rec.Result().Cookies() {
-		if c.Name == AuthCookieName {
-			found = true
-			if !c.Secure || !c.HttpOnly {
-				t.Fatalf("HTTPS 模式 Cookie 应带 Secure+HttpOnly: %+v", c)
-			}
-		}
-	}
-	if !found {
-		t.Fatal("auth cookie not set")
-	}
-}
-
 func TestAuthHandlerRejectsWrongCodeAndLocks(t *testing.T) {
 	s := newTestService(t)
 	for i := 0; i < authFailLimit; i++ {
@@ -177,7 +147,7 @@ func TestAuthHandlerRejectsWrongCodeAndLocks(t *testing.T) {
 }
 
 func TestAuthHandlerLogoutClearsCookie(t *testing.T) {
-	s := newTestServiceWithHTTPS(t)
+	s := newTestService(t)
 	req := httptest.NewRequest(http.MethodPost, "/api/logout", nil)
 	rec := httptest.NewRecorder()
 	s.HandleLogout(rec, req)
@@ -191,7 +161,7 @@ func TestAuthHandlerLogoutClearsCookie(t *testing.T) {
 			if c.MaxAge >= 0 || c.Value != "" {
 				t.Fatalf("logout cookie 应清除: %+v", c)
 			}
-			if !c.HttpOnly || !c.Secure || c.Path != "/" || c.SameSite != http.SameSiteStrictMode {
+			if !c.HttpOnly || c.Secure || c.Path != "/" || c.SameSite != http.SameSiteStrictMode {
 				t.Fatalf("logout cookie 属性不对: %+v", c)
 			}
 		}
@@ -241,7 +211,7 @@ func TestAuthMiddleware(t *testing.T) {
 // 访问码留空进入免认证模式：受保护接口与媒体路由直接放行，
 // 认证状态接口报告 authRequired=false，登录请求也无需访问码。
 func TestOpenAccessWhenCodeEmpty(t *testing.T) {
-	s := New(Deps{}, nil)
+	s := New(Deps{})
 	s.SetCredentials("", testSigningKey)
 
 	// 无 Cookie 访问受保护接口应放行（用假 handler，避免依赖业务 service）
