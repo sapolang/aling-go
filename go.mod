@@ -3,14 +3,14 @@ module aling-go
 go 1.26.12
 
 require (
-	github.com/coder/websocket v1.8.15
+	github.com/coder/websocket v1.8.16
 	github.com/dslipak/pdf v0.0.2
 	github.com/google/uuid v1.6.0
 	github.com/longbridgeapp/opencc v0.3.13
-	github.com/mmcdole/gofeed v1.5.0
+	github.com/mmcdole/gofeed v1.7.0
 	github.com/sashabaranov/go-openai v1.44.0
 	github.com/wailsapp/wails/v3 v3.1.0
-	golang.org/x/net v0.64.0
+	golang.org/x/net v0.65.0
 	modernc.org/sqlite v1.64.0
 )
 
@@ -25,10 +25,10 @@ require (
 	github.com/mmcdole/goxpp/v2 v2.0.0 // indirect
 	github.com/ncruces/go-strftime v1.1.0 // indirect
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
-	golang.org/x/mod v0.42.0 // indirect
-	golang.org/x/sys v0.50.0 // indirect
-	golang.org/x/term v0.48.0 // indirect
-	golang.org/x/text v0.44.0 // indirect
+	golang.org/x/mod v0.43.0 // indirect
+	golang.org/x/sys v0.51.0 // indirect
+	golang.org/x/term v0.49.0 // indirect
+	golang.org/x/text v0.45.0 // indirect
 	modernc.org/libc v1.80.1 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.12.1 // indirect
