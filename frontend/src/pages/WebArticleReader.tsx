@@ -502,8 +502,10 @@ export default function WebArticleReader() {
           word={wordHover.hover.word}
           sentence={wordHover.hover.sentence}
           anchor={wordHover.hover.anchor}
-          onMouseEnter={wordHover.keepHover}
-          onMouseLeave={wordHover.scheduleHideHover}
+          onDismiss={wordHover.cancelHover}
+          onOpenDetail={() =>
+            wordHover.handleWordClick(wordHover.hover!.word, wordHover.hover!.sentence)
+          }
         />
       )}
       {wordHover.showLookup && (
