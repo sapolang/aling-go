@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { QRCodeSVG } from 'qrcode.react'
-import { AlertTriangle, Loader2, RefreshCw, Smartphone } from 'lucide-react'
+import { AlertTriangle, Copy, Loader2, RefreshCw, Smartphone } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { showToast } from '@/components/feedback'
 import { Input } from '@/components/ui/input'
@@ -100,37 +100,67 @@ export default function SettingsLAN() {
   const accessURL = status?.localAddress || ''
   const running = status?.running ?? false
 
+  const copyAddress = async () => {
+    if (!accessURL) return
+    try {
+      await navigator.clipboard.writeText(accessURL)
+      showToast('访问地址已复制')
+    } catch {
+      showToast('复制失败，请手动选择地址', 'error')
+    }
+  }
+
   return (
-    <>
-      {/* 安全提示：用项目已有的 destructive 语义色，克制地表达风险，不引入新色板 */}
-      <div className="mb-9 flex gap-3 rounded-xl border border-destructive/15 bg-destructive/[0.04] px-4 py-3">
+    <div className="space-y-6">
+      {/* 安全提示：压缩为一行细条，克制表达风险 */}
+      <div className="flex items-center gap-2.5 rounded-lg border border-destructive/15 bg-destructive/[0.04] px-3.5 py-2.5">
         <AlertTriangle
-          className="mt-0.5 h-4 w-4 shrink-0 text-destructive"
+          className="h-3.5 w-3.5 shrink-0 text-destructive"
           strokeWidth={1.75}
           aria-hidden
         />
         <p className="text-xs leading-relaxed text-muted-foreground">
-          服务以明文 HTTP 提供，访问码与媒体内容未加密。仅建议在可信的同一 WiFi 网络内使用。
+          服务以明文 HTTP 提供，访问码与内容未加密，仅建议在可信的同一 WiFi 内使用。
         </p>
       </div>
 
-      {/* 状态 Hero：把最常用的开关与当前地址提为视觉中心 */}
-      <section className="mb-9">
-        <div className="flex flex-wrap items-center justify-between gap-x-5 gap-y-4 rounded-xl border border-border/60 bg-secondary/30 px-5 py-4">
-          <div className="flex min-w-0 items-center gap-3.5">
+      {/* 唯一的视觉中心：状态、地址、二维码合并为一张连接卡 */}
+      <section
+        className={cn(
+          'flex flex-wrap items-center gap-x-8 gap-y-5 rounded-xl border bg-card p-5 transition-colors',
+          running ? 'border-border/70' : 'border-dashed border-border/60',
+        )}
+      >
+        {!status ? (
+          <div className="flex w-full items-center justify-center gap-2 py-6 text-xs text-muted-foreground">
+            <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
+            正在读取状态…
+          </div>
+        ) : (
+          <>
+            {/* 二维码主视觉：关闭态只轻微降级，保持可扫可读性 */}
             <div
               className={cn(
-                'flex h-10 w-10 shrink-0 items-center justify-center rounded-xl transition-colors',
-                running
-                  ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
-                  : 'bg-muted text-muted-foreground',
+                'shrink-0 rounded-xl bg-white p-2.5 shadow-sm ring-1 ring-black/5 transition-opacity',
+                !running && 'opacity-70',
               )}
             >
-              <Smartphone className="h-5 w-5" strokeWidth={1.75} aria-hidden />
+              <QRCodeSVG value={accessURL || 'http://localhost'} size={100} level="M" />
             </div>
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
-                <p className="text-sm font-semibold">局域网服务</p>
+
+            <div className="min-w-0 flex-1 space-y-3">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <div
+                  className={cn(
+                    'flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors',
+                    running
+                      ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+                      : 'bg-muted text-muted-foreground',
+                  )}
+                >
+                  <Smartphone className="h-4 w-4" strokeWidth={1.75} aria-hidden />
+                </div>
+                <p className="text-sm font-semibold">手机访问</p>
                 <span
                   className={cn(
                     'inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium',
@@ -143,67 +173,49 @@ export default function SettingsLAN() {
                   {running ? '运行中' : '已停止'}
                 </span>
               </div>
-              <p className="mt-1 truncate font-mono text-xs text-muted-foreground">
-                {status ? (running ? status.localAddress : '开启后显示访问地址') : '正在读取状态…'}
-              </p>
-            </div>
-          </div>
-          <Button
-            size="sm"
-            variant={running ? 'outline' : 'default'}
-            disabled={busy || !status}
-            className="min-w-[4.5rem]"
-            onClick={() =>
-              run(
-                () => window.api.lanSetEnabled(!status!.enabled),
-                status?.enabled ? '服务已关闭' : '服务已开启',
-              )
-            }
-          >
-            {busy ? <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" /> : null}
-            {status?.enabled ? '关闭' : '开启'}
-          </Button>
-        </div>
-      </section>
 
-      {/* 扫码连接：二维码作为主视觉 */}
-      <SettingsGroup
-        title="扫码连接"
-        description="手机与电脑接入同一 WiFi，用相机或浏览器扫码即可打开。"
-      >
-        <div className="pt-4">
-          {!status ? (
-            <div className="flex h-36 items-center justify-center gap-2 rounded-xl border border-dashed border-border/60 text-xs text-muted-foreground">
-              <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
-              正在读取状态…
-            </div>
-          ) : (
-            <div
-              className={cn(
-                'flex flex-wrap items-center gap-6 rounded-xl border bg-card p-5 transition-all duration-200',
-                running ? 'border-border/60' : 'border-dashed border-border/60 opacity-80',
-              )}
-            >
-              <div className="shrink-0 rounded-xl bg-white p-3 shadow-sm ring-1 ring-black/5">
-                <QRCodeSVG value={accessURL || 'http://localhost'} size={116} level="M" />
-              </div>
-              <div className="min-w-0 flex-1 space-y-2.5">
-                <div>
-                  <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
-                    访问地址
-                  </p>
-                  <p className="mt-1 break-all font-mono text-sm font-medium">
-                    {accessURL || '暂无地址'}
-                  </p>
-                </div>
-                {!running && (
-                  <p className="text-xs text-muted-foreground">开启服务后手机即可扫码访问</p>
+              {/* 地址只出现一次，附复制入口 */}
+              <div className="flex items-center gap-1.5">
+                <code className="min-w-0 flex-1 truncate rounded-md bg-muted/60 px-2.5 py-1.5 font-mono text-xs">
+                  {running ? accessURL : '开启后显示访问地址'}
+                </code>
+                {running && (
+                  <Button
+                    size="icon"
+                    variant="ghost"
+                    className="h-8 w-8 shrink-0"
+                    onClick={copyAddress}
+                    title="复制地址"
+                    aria-label="复制访问地址"
+                  >
+                    <Copy className="h-3.5 w-3.5" aria-hidden />
+                  </Button>
                 )}
               </div>
+
+              <div className="flex flex-wrap items-center gap-3">
+                <Button
+                  size="sm"
+                  variant={running ? 'outline' : 'default'}
+                  disabled={busy}
+                  onClick={() =>
+                    run(
+                      () => window.api.lanSetEnabled(!status.enabled),
+                      status.enabled ? '服务已关闭' : '服务已开启',
+                    )
+                  }
+                >
+                  {busy ? <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" /> : null}
+                  {status.enabled ? '关闭服务' : '开启服务'}
+                </Button>
+                <span className="text-[11px] text-muted-foreground">
+                  手机与电脑接入同一 WiFi，扫码即可打开
+                </span>
+              </div>
             </div>
-          )}
-        </div>
-      </SettingsGroup>
+          </>
+        )}
+      </section>
 
       {/* 访问设置：端口与访问码 */}
       <SettingsGroup title="访问设置">
@@ -283,6 +295,6 @@ export default function SettingsLAN() {
           </div>
         </SettingsRow>
       </SettingsGroup>
-    </>
+    </div>
   )
 }
