@@ -435,10 +435,7 @@ export interface ElectronAPI {
   // 手机访问（PWA）
   lanStatus: () => Promise<LANStatus>
   lanSetEnabled: (enabled: boolean) => Promise<LANResult>
-  lanSetUseHTTPS: (use: boolean) => Promise<LANResult>
   lanSetPort: (port: number) => Promise<LANResult>
-  lanSetPublicURL: (url: string) => Promise<LANResult>
-  lanSetCertPaths: (certFile: string, keyFile: string) => Promise<LANResult>
   lanRegenerateCode: () => Promise<LANResult>
   lanSetAccessCode: (code: string) => Promise<LANResult>
   lanGetAccessCode: () => Promise<string>

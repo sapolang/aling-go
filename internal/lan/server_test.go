@@ -1,15 +1,8 @@
 package lan
 
 import (
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/tls"
-	"crypto/x509"
-	"crypto/x509/pkix"
 	"io"
 	"log/slog"
-	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -110,56 +103,6 @@ func TestStaticHandlerFallsBackToEmbedded(t *testing.T) {
 	}
 }
 
-func TestCertLoaderReload(t *testing.T) {
-	// 仅验证 loader 的 mtime 比较逻辑，真实证书加载在端到端验证中覆盖
-	loader := newCertLoader("/nonexistent/cert.pem", "/nonexistent/key.pem")
-	if _, err := loader.certificate(nil); err == nil {
-		t.Fatal("missing cert should return error")
-	}
-}
-
-func testCertPair(t *testing.T, notBefore, notAfter time.Time) tls.Certificate {
-	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tmpl := x509.Certificate{
-		SerialNumber: big.NewInt(1),
-		Subject:      pkix.Name{CommonName: "aling.test"},
-		DNSNames:     []string{"aling.test"},
-		NotBefore:    notBefore,
-		NotAfter:     notAfter,
-		KeyUsage:     x509.KeyUsageDigitalSignature,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-	}
-	der, err := x509.CreateCertificate(rand.Reader, &tmpl, &tmpl, &key.PublicKey, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
-}
-
-func TestCheckCertValidity(t *testing.T) {
-	now := time.Now()
-	valid := testCertPair(t, now.Add(-time.Hour), now.Add(time.Hour))
-	expired := testCertPair(t, now.Add(-48*time.Hour), now.Add(-time.Hour))
-	future := testCertPair(t, now.Add(time.Hour), now.Add(48*time.Hour))
-
-	if err := checkCertValidity(&valid, now); err != nil {
-		t.Fatalf("有效证书应通过: %v", err)
-	}
-	if err := checkCertValidity(&expired, now); err == nil {
-		t.Fatal("过期证书应被拒绝")
-	}
-	if err := checkCertValidity(&future, now); err == nil {
-		t.Fatal("未生效证书应被拒绝")
-	}
-	if err := checkCertValidity(&tls.Certificate{}, now); err == nil {
-		t.Fatal("空证书链应被拒绝")
-	}
-}
-
 func TestHTTPModeEndToEnd(t *testing.T) {
 	if _, err := firstLANIPv4(); err != nil {
 		t.Skipf("无可用内网 IPv4，跳过端到端测试: %v", err)
@@ -169,7 +112,6 @@ func TestHTTPModeEndToEnd(t *testing.T) {
 	store := config.New(dir, logger)
 	if err := store.UpdateSecrets(func(se *config.Secrets) {
 		se.LANAccessCode = "ABC23456"
-		// 明文 HTTP 是显式的不安全模式；签名密钥仍是认证前提，缺失会 fail-closed。
 		se.LANSigningKey = "dGVzdC1zaWduaW5nLWtleQ"
 	}); err != nil {
 		t.Fatal(err)
@@ -183,7 +125,6 @@ func TestHTTPModeEndToEnd(t *testing.T) {
 	_ = probe.Close()
 	if err := store.UpdateSettings(func(st *config.Settings) {
 		st.LANPort = port
-		st.LANUseHTTPS = false
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -331,7 +272,6 @@ func TestSetEnabledWithEmptyCode(t *testing.T) {
 	_ = probe.Close()
 	if err := store.UpdateSettings(func(st *config.Settings) {
 		st.LANPort = port
-		st.LANUseHTTPS = false // 免证书，专注验证凭据校验逻辑
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -358,24 +298,68 @@ func TestSetEnabledWithEmptyCode(t *testing.T) {
 	}
 }
 
-func TestStatusSchemeFollowsProtocol(t *testing.T) {
-	store := config.New(t.TempDir(), slog.New(slog.NewTextHandler(io.Discard, nil)))
-	s := NewService(slog.New(slog.NewTextHandler(io.Discard, nil)), t.TempDir(), store, nil, Deps{})
-
-	// 安全默认：首次启动使用 HTTPS，地址应为 https:// 开头
-	st := s.Status()
-	if !st.UseHTTPS || !strings.HasPrefix(st.LocalAddress, "https://") {
-		t.Fatalf("默认应为 HTTPS 模式, status = %+v", st)
+// 运行中改端口应自动重启到新端口；新端口被占用时回滚到旧端口并保持服务可用。
+func TestSetPortRestartsRunningService(t *testing.T) {
+	if _, err := firstLANIPv4(); err != nil {
+		t.Skipf("无可用内网 IPv4，跳过: %v", err)
 	}
+	dir := t.TempDir()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	store := config.New(dir, logger)
 
-	// 显式切到不安全 HTTP 后，地址前缀随之变为 http://
-	if err := store.UpdateSettings(func(cfg *config.Settings) { cfg.LANUseHTTPS = false }); err != nil {
+	freePort := func() int {
+		t.Helper()
+		probe, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		port := probe.Addr().(*net.TCPAddr).Port
+		_ = probe.Close()
+		return port
+	}
+	port1 := freePort()
+	port2 := freePort()
+	if err := store.UpdateSettings(func(st *config.Settings) { st.LANPort = port1 }); err != nil {
 		t.Fatal(err)
 	}
-	st = s.Status()
-	if st.UseHTTPS || strings.HasPrefix(st.LocalAddress, "https://") {
-		t.Fatalf("HTTP 模式地址应为 http://, status = %+v", st)
+	s := NewService(logger, dir, store, nil, Deps{})
+	if r := s.SetEnabled(true); !r.OK {
+		t.Fatalf("开启服务失败: %s", r.Error)
 	}
+	defer s.stop()
+
+	// 运行中改到空闲端口：应自动重启，地址切到新端口
+	if r := s.SetPort(port2); !r.OK {
+		t.Fatalf("运行中修改端口失败: %s", r.Error)
+	}
+	st := s.Status()
+	if !st.Running || st.Port != port2 || st.LocalAddress != "http://"+s.addr {
+		t.Fatalf("改端口后状态不对: %+v", st)
+	}
+	conn, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port2)), time.Second)
+	if err != nil {
+		t.Fatalf("新端口未监听: %v", err)
+	}
+	_ = conn.Close()
+
+	// 新端口被占用：应回滚到 port2 且服务仍在 port2 上可用
+	blocker, err := net.Listen("tcp", net.JoinHostPort("0.0.0.0", strconv.Itoa(port1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer blocker.Close()
+	if r := s.SetPort(port1); r.OK {
+		t.Fatalf("端口被占用时应失败，实际: %+v", r)
+	}
+	st = s.Status()
+	if !st.Running || st.Port != port2 {
+		t.Fatalf("失败后未回滚到原端口: %+v", st)
+	}
+	conn, err = net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port2)), time.Second)
+	if err != nil {
+		t.Fatalf("回滚后旧端口未监听: %v", err)
+	}
+	_ = conn.Close()
 }
 
 func TestIsPrivateIPv4(t *testing.T) {

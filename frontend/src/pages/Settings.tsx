@@ -38,7 +38,7 @@ const SETTINGS_NAV = [
     path: 'lan',
     label: '手机访问',
     title: '手机访问',
-    description: '同一 WiFi 下用手机访问桌面内容，可安装为 PWA。',
+    description: '同一 WiFi 下用手机浏览器访问桌面内容。',
     icon: Smartphone,
   },
 ] as const

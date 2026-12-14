@@ -196,10 +196,7 @@ import {
 import {
   Status as LANStatus,
   SetEnabled as LANSetEnabled,
-  SetUseHTTPS as LANSetUseHTTPS,
   SetPort as LANSetPort,
-  SetPublicURL as LANSetPublicURL,
-  SetCertPaths as LANSetCertPaths,
   RegenerateCode as LANRegenerateCode,
   SetAccessCode as LANSetAccessCode,
   GetAccessCode as LANGetAccessCode,
@@ -426,10 +423,7 @@ export function initBridge(): void {
 
     lanStatus: () => LANStatus(),
     lanSetEnabled: (enabled: boolean) => LANSetEnabled(enabled),
-    lanSetUseHTTPS: (use: boolean) => LANSetUseHTTPS(use),
     lanSetPort: (port: number) => LANSetPort(port),
-    lanSetPublicURL: (url: string) => LANSetPublicURL(url),
-    lanSetCertPaths: (certFile: string, keyFile: string) => LANSetCertPaths(certFile, keyFile),
     lanRegenerateCode: () => LANRegenerateCode(),
     lanSetAccessCode: (code: string) => LANSetAccessCode(code),
     lanGetAccessCode: () => LANGetAccessCode(),

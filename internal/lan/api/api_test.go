@@ -50,7 +50,7 @@ func setupAPITestService(t *testing.T) (*Server, http.Handler) {
 			}
 			return ""
 		},
-	}, nil)
+	})
 	s.SetCredentials("ABC23456", "dGVzdC1zaWduaW5nLWtleQ")
 	mux := http.NewServeMux()
 	s.Register(mux)
@@ -216,7 +216,7 @@ func TestEnrichPhonetics(t *testing.T) {
 			}
 			return ""
 		},
-	}, nil)
+	})
 	got := s.enrichPhonetics(words)
 	if got[0].Phonetic != "'flimzi" {
 		t.Fatalf("missing phonetic not enriched: %q", got[0].Phonetic)
