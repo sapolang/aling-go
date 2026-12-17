@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
 )
 
 // systemProxy holds the proxy URLs discovered from OS-level settings.
@@ -16,39 +15,36 @@ type systemProxy struct {
 	socks *url.URL
 }
 
-var (
-	systemProxyOnce  sync.Once
-	systemProxyCache *systemProxy
-)
-
-// cachedSystemProxy reads OS proxy settings at most once. Proxy settings do
-// not change during a single update check, and scutil/reg queries are process
-// spawns we do not want on every Range retry.
-func cachedSystemProxy() *systemProxy {
-	systemProxyOnce.Do(func() {
-		systemProxyCache = readSystemProxy()
-		if systemProxyCache == nil {
-			systemProxyCache = &systemProxy{}
-		}
-	})
-	return systemProxyCache
-}
-
 // ProxyFunc returns a Transport.Proxy function for HTTP clients that should
 // follow the same proxy as the browser. Environment variables keep the
 // highest priority (including their NO_PROXY semantics); when they are absent
-// we fall back to the OS proxy settings.
+// we fall back to the OS proxy settings, re-read on every request so a proxy
+// started after app launch (e.g. Clash) takes effect without a restart.
 func ProxyFunc() func(*http.Request) (*url.URL, error) {
+	return proxyFuncWithProbe(readSystemProxy, http.ProxyFromEnvironment)
+}
+
+// proxyFuncWithProbe keeps the platform probe injectable so the re-read
+// behavior can be tested without touching the host's proxy configuration.
+// The OS probe runs only when no environment proxy applies, so an env hit
+// does not spawn scutil/reg queries on every request.
+func proxyFuncWithProbe(probe func() *systemProxy, envProxy func(*http.Request) (*url.URL, error)) func(*http.Request) (*url.URL, error) {
 	return func(req *http.Request) (*url.URL, error) {
-		return proxyForRequest(req, cachedSystemProxy(), http.ProxyFromEnvironment)
+		if envProxy != nil {
+			if p, err := envProxy(req); err != nil || p != nil {
+				return p, err
+			}
+		}
+		return proxyForRequest(req, probe(), nil)
 	}
 }
 
 // SystemProxyURL returns the OS-configured proxy as a URL string, for tools
 // that take an explicit --proxy flag (e.g. yt-dlp). Env vars are ignored here:
-// those tools already read them themselves.
+// those tools already read them themselves. Like ProxyFunc it reads the
+// current settings on each call instead of caching the startup value.
 func SystemProxyURL() string {
-	s := cachedSystemProxy()
+	s := readSystemProxy()
 	if s == nil {
 		return ""
 	}

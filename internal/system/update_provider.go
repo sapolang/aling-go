@@ -2,10 +2,15 @@ package system
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/updater"
@@ -23,14 +28,16 @@ const (
 type resilientProvider struct {
 	base           updater.Provider
 	client         *http.Client
+	cacheDir       string
 	maxAttempts    int
 	retryBaseDelay time.Duration
 }
 
-func newResilientProvider(base updater.Provider, client *http.Client) *resilientProvider {
+func newResilientProvider(base updater.Provider, client *http.Client, cacheDir string) *resilientProvider {
 	return &resilientProvider{
 		base:           base,
 		client:         client,
+		cacheDir:       cacheDir,
 		maxAttempts:    defaultUpdateMaxAttempts,
 		retryBaseDelay: defaultUpdateRetryDelay,
 	}
@@ -46,6 +53,107 @@ func (p *resilientProvider) Check(ctx context.Context, req updater.CheckRequest)
 // resumes from the last written byte using an HTTP Range request and
 // If-Range, so the updater's streaming hash stays valid. A server that ignores
 // Range is treated as an error rather than appending duplicate bytes.
+//
+// When cacheDir is set, partial bytes survive process restarts: Wails creates
+// a fresh staging file on every DownloadAndInstall, so without a durable cache
+// an interrupted update would always start again from zero. Cached bytes are
+// replayed into dst (not just appended) so the updater's streaming hash still
+// covers the whole artifact.
+// downloadCache is the durable partial-download file. A nil receiver or file
+// means caching is disabled; the helper methods are no-ops in that case.
+type downloadCache struct {
+	file *os.File
+	path string
+}
+
+func (c *downloadCache) close() {
+	if c != nil && c.file != nil {
+		_ = c.file.Close()
+		c.file = nil
+	}
+}
+
+func (c *downloadCache) clear() {
+	if c == nil {
+		return
+	}
+	c.close()
+	_ = os.Remove(c.path)
+}
+
+func (c *downloadCache) writer() io.Writer {
+	if c == nil || c.file == nil {
+		return nil
+	}
+	return c.file
+}
+
+// prepareCache opens the durable cache for rawURL and replays previously
+// downloaded bytes into dst so the updater's streaming hash stays valid.
+// complete is true when the cache already holds the whole artifact; in that
+// case the cache is cleared and the caller can hand dst to the updater.
+func prepareCache(cacheDir, rawURL string, total int64, dst io.Writer, onProgress func(written, total int64)) (cache *downloadCache, written int64, complete bool, err error) {
+	if cacheDir == "" {
+		return nil, 0, false, nil
+	}
+	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
+		return nil, 0, false, fmt.Errorf("github: cache dir: %w", err)
+	}
+	cachePath := filepath.Join(cacheDir, cacheKey(rawURL)+".part")
+	// Drop partial files from older releases so the cache cannot grow without
+	// bound across version bumps.
+	if entries, err := os.ReadDir(cacheDir); err == nil {
+		for _, e := range entries {
+			name := e.Name()
+			if !e.IsDir() && strings.HasSuffix(name, ".part") && name != filepath.Base(cachePath) {
+				_ = os.Remove(filepath.Join(cacheDir, name))
+			}
+		}
+	}
+	f, err := os.OpenFile(cachePath, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, 0, false, fmt.Errorf("github: open cache: %w", err)
+	}
+	cache = &downloadCache{file: f, path: cachePath}
+
+	st, err := f.Stat()
+	if err != nil || st.Size() <= 0 {
+		return cache, 0, false, nil
+	}
+	cached := st.Size()
+	// A cache larger than the advertised artifact cannot be trusted.
+	if total > 0 && cached > total {
+		cached = 0
+		_ = f.Truncate(0)
+	}
+	if cached <= 0 {
+		return cache, 0, false, nil
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		cache.close()
+		return nil, 0, false, fmt.Errorf("github: seek cache: %w", err)
+	}
+	n, err := io.Copy(dst, f)
+	if err != nil {
+		cache.close()
+		return nil, 0, false, fmt.Errorf("github: replay cache: %w", err)
+	}
+	if onProgress != nil {
+		onProgress(n, total)
+	}
+	if _, err := f.Seek(0, io.SeekEnd); err != nil {
+		cache.close()
+		return nil, 0, false, fmt.Errorf("github: seek cache end: %w", err)
+	}
+	if total > 0 && n >= total {
+		// Fully cached but not installed last time; clear it and let the
+		// updater verify the replayed bytes and run its normal install flow.
+		cache.clear()
+		return cache, n, true, nil
+	}
+	return cache, n, false, nil
+}
+
 func (p *resilientProvider) Download(ctx context.Context, rel *updater.Release, dst io.Writer, onProgress func(written, total int64)) error {
 	urlStr, ok := assetURL(rel)
 	if !ok {
@@ -53,8 +161,15 @@ func (p *resilientProvider) Download(ctx context.Context, rel *updater.Release, 
 	}
 
 	total := rel.Artifact.Size
-	var written int64
 	var etag string
+	cache, written, complete, err := prepareCache(p.cacheDir, urlStr, total, dst, onProgress)
+	if err != nil {
+		return err
+	}
+	defer cache.close()
+	if complete {
+		return nil
+	}
 
 	attempts := p.maxAttempts
 	if attempts < 1 {
@@ -76,7 +191,7 @@ func (p *resilientProvider) Download(ctx context.Context, rel *updater.Release, 
 			continue
 		}
 
-		if attempt == 0 && resp.StatusCode == http.StatusOK {
+		if etag == "" {
 			etag = resp.Header.Get("ETag")
 		}
 
@@ -96,8 +211,12 @@ func (p *resilientProvider) Download(ctx context.Context, rel *updater.Release, 
 			total = responseTotal(resp, written)
 		}
 
+		target := dst
+		if w := cache.writer(); w != nil {
+			target = io.MultiWriter(dst, w)
+		}
 		var writeErr, readErr error
-		written, writeErr, readErr = streamDownload(resp.Body, dst, written, total, onProgress)
+		written, writeErr, readErr = streamDownload(resp.Body, target, written, total, onProgress)
 		_ = resp.Body.Close()
 
 		if writeErr != nil {
@@ -107,6 +226,7 @@ func (p *resilientProvider) Download(ctx context.Context, rel *updater.Release, 
 			if total > 0 && written != total {
 				readErr = io.ErrUnexpectedEOF
 			} else {
+				cache.clear()
 				return nil
 			}
 		}
@@ -122,6 +242,11 @@ func (p *resilientProvider) Download(ctx context.Context, rel *updater.Release, 
 	}
 
 	return errors.New("github: download: retries exhausted")
+}
+
+func cacheKey(rawURL string) string {
+	sum := sha256.Sum256([]byte(rawURL))
+	return hex.EncodeToString(sum[:8])
 }
 
 func assetURL(rel *updater.Release) (string, bool) {

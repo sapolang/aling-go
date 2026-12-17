@@ -1,6 +1,5 @@
 import { HashRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom'
 import { Suspense, lazy, useEffect } from 'react'
-import { Window } from '@wailsio/runtime'
 import { Layout } from '@/components/Layout'
 import { FeedbackHost } from '@/components/feedback'
 import { useThemeStore } from '@/stores/themeStore'
@@ -36,46 +35,10 @@ function AppContent() {
   const location = useLocation()
   const dark = useThemeStore((s) => s.dark)
   const isPlayer = location.pathname === '/player'
-  // 只有文件库首页（/ 和 /home）保持启动默认尺寸（Go 端 Maximised 状态）；
-  // 其他所有页面精确铺满屏幕 WorkArea。回到文件库也不缩回——大屏一旦进入就保持到
-  // 应用退出，避免路由切换反复 resize 抖动。
-  const isSmallRoute = location.pathname === '/' || location.pathname === '/home'
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', dark)
   }, [dark])
-
-  useEffect(() => {
-    let cancelled = false
-    if (!isSmallRoute) {
-      ;(async () => {
-        try {
-          const [size, screen] = await Promise.all([
-            Window.Size(),
-            // Window.GetScreen 绑定在具体窗口实例上，比 Screens.GetCurrent() 更稳
-            Window.GetScreen(),
-          ])
-          if (cancelled) return
-          const wa = screen?.WorkArea
-          if (wa) {
-            // 已经在 WorkArea 尺寸附近就跳过，避免路由切换重复 resize
-            const closeEnough =
-              Math.abs(size.width - wa.Width) < 20 && Math.abs(size.height - wa.Height) < 20
-            if (!closeEnough) {
-              await Window.SetSize(wa.Width, wa.Height)
-              if (cancelled) return
-              await Window.SetPosition(wa.X, wa.Y)
-            }
-          }
-        } catch {
-          // 取屏或设置失败时不影响页面展示
-        }
-      })()
-    }
-    return () => {
-      cancelled = true
-    }
-  }, [isSmallRoute])
 
   return (
     <Layout isPlayerRoute={isPlayer}>

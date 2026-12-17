@@ -8,6 +8,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -60,7 +62,7 @@ func TestResilientProviderDelegatesCheck(t *testing.T) {
 	base := &stubProvider{name: "github", check: func(updater.CheckRequest) (*updater.Release, error) {
 		return want, nil
 	}}
-	p := newResilientProvider(base, newUpdateHTTPClient(time.Second))
+	p := newResilientProvider(base, newUpdateHTTPClient(time.Second), "")
 	if p.Name() != "github" {
 		t.Fatalf("Name() = %q, want github", p.Name())
 	}
@@ -84,7 +86,7 @@ func TestResilientProviderDownloadSurvivesStall(t *testing.T) {
 	defer srv.Close()
 
 	var buf bytes.Buffer
-	p := newResilientProvider(&stubProvider{name: "github"}, newUpdateHTTPClient(time.Second))
+	p := newResilientProvider(&stubProvider{name: "github"}, newUpdateHTTPClient(time.Second), "")
 	var maxWritten int64
 	err := p.Download(context.Background(), testRelease(srv.URL, int64(len(payload))), &buf, func(w, _ int64) {
 		maxWritten = w
@@ -144,7 +146,7 @@ func TestResilientProviderResumesAfterDisconnect(t *testing.T) {
 	defer srv.Close()
 
 	var buf bytes.Buffer
-	p := newResilientProvider(&stubProvider{name: "github"}, newUpdateHTTPClient(time.Second))
+	p := newResilientProvider(&stubProvider{name: "github"}, newUpdateHTTPClient(time.Second), "")
 	p.retryBaseDelay = time.Millisecond
 	err := p.Download(context.Background(), testRelease(srv.URL, int64(len(payload))), &buf, func(int64, int64) {})
 	if err != nil {
@@ -169,6 +171,122 @@ func TestResilientProviderResumesAfterDisconnect(t *testing.T) {
 	}
 }
 
+// TestResilientProviderResumesAcrossRestarts reproduces the reported bug:
+// download interrupted mid-way, app relaunched (new provider instance), and
+// the transfer must continue from the cached bytes instead of starting over.
+func TestResilientProviderResumesAcrossRestarts(t *testing.T) {
+	payload := testPayload()
+	half := len(payload) / 2
+	cacheDir := t.TempDir()
+
+	var rangesMu sync.Mutex
+	var ranges []string
+	var phase int32 // 0 = first run (abort mid-body), 1 = resumed run (serve fully)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("ETag", `"v1"`)
+		rangeHdr := r.Header.Get("Range")
+		rangesMu.Lock()
+		ranges = append(ranges, rangeHdr)
+		rangesMu.Unlock()
+
+		start := 0
+		if rangeHdr != "" {
+			if _, err := fmt.Sscanf(rangeHdr, "bytes=%d-", &start); err != nil {
+				panic(http.ErrAbortHandler)
+			}
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, len(payload)-1, len(payload)))
+			w.Header().Set("Content-Length", strconv.Itoa(len(payload)-start))
+			w.WriteHeader(http.StatusPartialContent)
+		} else {
+			w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+		}
+
+		if atomic.LoadInt32(&phase) == 0 {
+			// First run: deliver only a prefix, then abort so the cache holds
+			// a partial artifact.
+			_, _ = w.Write(payload[start:half])
+			w.(http.Flusher).Flush()
+			panic(http.ErrAbortHandler)
+		}
+		_, _ = w.Write(payload[start:])
+	}))
+	defer srv.Close()
+	rel := testRelease(srv.URL, int64(len(payload)))
+
+	// First "run": abort mid-body so only a partial cache remains.
+	p1 := newResilientProvider(&stubProvider{name: "github"}, newUpdateHTTPClient(time.Second), cacheDir)
+	p1.maxAttempts = 1
+	var first bytes.Buffer
+	if err := p1.Download(context.Background(), rel, &first, nil); err == nil {
+		t.Fatal("expected first (interrupted) download to fail")
+	}
+	atomic.StoreInt32(&phase, 1)
+
+	// Second "run": a brand-new provider, as if the app were relaunched.
+	p2 := newResilientProvider(&stubProvider{name: "github"}, newUpdateHTTPClient(time.Second), cacheDir)
+	var buf bytes.Buffer
+	if err := p2.Download(context.Background(), rel, &buf, nil); err != nil {
+		t.Fatalf("resumed Download() error = %v", err)
+	}
+	if !bytes.Equal(buf.Bytes(), payload) {
+		t.Fatalf("resumed bytes differ from payload (got %d bytes, want %d)", buf.Len(), len(payload))
+	}
+
+	rangesMu.Lock()
+	defer rangesMu.Unlock()
+	if len(ranges) != 2 {
+		t.Fatalf("total requests = %d, want 2 (first + resume)", len(ranges))
+	}
+	if ranges[0] != "" {
+		t.Fatalf("first request Range = %q, want empty", ranges[0])
+	}
+	if want := fmt.Sprintf("bytes=%d-", half); ranges[1] != want {
+		t.Fatalf("resume Range = %q, want %q", ranges[1], want)
+	}
+}
+
+// TestResilientProviderReplaysCompleteCache verifies that an artifact already
+// fully cached (download finished, install interrupted) is handed to the
+// updater without any network request.
+func TestResilientProviderReplaysCompleteCache(t *testing.T) {
+	payload := testPayload()
+	cacheDir := t.TempDir()
+
+	requests := int32(0)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&requests, 1)
+		_, _ = w.Write(payload)
+	}))
+	defer srv.Close()
+	rel := testRelease(srv.URL, int64(len(payload)))
+
+	// Seed a complete cache by doing one successful download against a server.
+	seed := newResilientProvider(&stubProvider{name: "github"}, newUpdateHTTPClient(time.Second), cacheDir)
+	var seedBuf bytes.Buffer
+	if err := seed.Download(context.Background(), rel, &seedBuf, nil); err != nil {
+		t.Fatalf("seed Download() error = %v", err)
+	}
+	// Re-create the cache file at the exact asset key, since a successful
+	// download clears it. This simulates "downloaded but not installed".
+	cachePath := filepath.Join(cacheDir, cacheKey(srv.URL)+".part")
+	if err := os.WriteFile(cachePath, payload, 0o600); err != nil {
+		t.Fatalf("seed cache: %v", err)
+	}
+	atomic.StoreInt32(&requests, 0)
+
+	p := newResilientProvider(&stubProvider{name: "github"}, newUpdateHTTPClient(time.Second), cacheDir)
+	var buf bytes.Buffer
+	if err := p.Download(context.Background(), rel, &buf, nil); err != nil {
+		t.Fatalf("Download() from complete cache error = %v", err)
+	}
+	if !bytes.Equal(buf.Bytes(), payload) {
+		t.Fatal("bytes replayed from cache differ from payload")
+	}
+	if got := atomic.LoadInt32(&requests); got != 0 {
+		t.Fatalf("network requests = %d, want 0 (cache was complete)", got)
+	}
+}
+
 func TestResilientProviderRejectsIgnoredRange(t *testing.T) {
 	payload := testPayload()
 	var requests int32
@@ -187,7 +305,7 @@ func TestResilientProviderRejectsIgnoredRange(t *testing.T) {
 	defer srv.Close()
 
 	var buf bytes.Buffer
-	p := newResilientProvider(&stubProvider{name: "github"}, newUpdateHTTPClient(time.Second))
+	p := newResilientProvider(&stubProvider{name: "github"}, newUpdateHTTPClient(time.Second), "")
 	p.maxAttempts = 2
 	p.retryBaseDelay = time.Millisecond
 	err := p.Download(context.Background(), testRelease(srv.URL, int64(len(payload))), &buf, func(int64, int64) {})
@@ -223,7 +341,7 @@ func TestResilientProviderRejectsWrongContentRange(t *testing.T) {
 	defer srv.Close()
 
 	var buf bytes.Buffer
-	p := newResilientProvider(&stubProvider{name: "github"}, newUpdateHTTPClient(time.Second))
+	p := newResilientProvider(&stubProvider{name: "github"}, newUpdateHTTPClient(time.Second), "")
 	p.maxAttempts = 2
 	p.retryBaseDelay = time.Millisecond
 	err := p.Download(context.Background(), testRelease(srv.URL, int64(len(payload))), &buf, func(int64, int64) {})
@@ -251,7 +369,7 @@ func TestResilientProviderIdleTimeout(t *testing.T) {
 	defer srv.Close()
 
 	var buf bytes.Buffer
-	p := newResilientProvider(&stubProvider{name: "github"}, newUpdateHTTPClient(100*time.Millisecond))
+	p := newResilientProvider(&stubProvider{name: "github"}, newUpdateHTTPClient(100*time.Millisecond), "")
 	p.maxAttempts = 1
 	start := time.Now()
 	err := p.Download(context.Background(), testRelease(srv.URL, int64(len(payload))), &buf, func(int64, int64) {})
@@ -285,7 +403,7 @@ func TestResilientProviderCanceledContext(t *testing.T) {
 	}()
 
 	var buf bytes.Buffer
-	p := newResilientProvider(&stubProvider{name: "github"}, newUpdateHTTPClient(5*time.Second))
+	p := newResilientProvider(&stubProvider{name: "github"}, newUpdateHTTPClient(5*time.Second), "")
 	p.maxAttempts = 1
 	start := time.Now()
 	err := p.Download(ctx, testRelease(srv.URL, int64(len(payload))), &buf, func(int64, int64) {})
@@ -308,7 +426,7 @@ func TestResilientProviderDoesNotRetryWriteError(t *testing.T) {
 	defer srv.Close()
 
 	diskErr := errors.New("disk full")
-	p := newResilientProvider(&stubProvider{name: "github"}, newUpdateHTTPClient(time.Second))
+	p := newResilientProvider(&stubProvider{name: "github"}, newUpdateHTTPClient(time.Second), "")
 	p.retryBaseDelay = time.Millisecond
 	err := p.Download(context.Background(), testRelease(srv.URL, int64(len(payload))), errorWriter{err: diskErr}, func(int64, int64) {})
 	if !errors.Is(err, diskErr) {
@@ -320,7 +438,7 @@ func TestResilientProviderDoesNotRetryWriteError(t *testing.T) {
 }
 
 func TestResilientProviderMissingAssetURL(t *testing.T) {
-	p := newResilientProvider(&stubProvider{name: "github"}, newUpdateHTTPClient(time.Second))
+	p := newResilientProvider(&stubProvider{name: "github"}, newUpdateHTTPClient(time.Second), "")
 	err := p.Download(context.Background(), &updater.Release{}, &bytes.Buffer{}, func(int64, int64) {})
 	if err == nil || !strings.Contains(err.Error(), "asset URL") {
 		t.Fatalf("error = %v, want missing asset URL", err)

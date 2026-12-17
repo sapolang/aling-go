@@ -78,6 +78,9 @@ export const useUpdateStore = create<UpdateStore>((set, get) => ({
     set({ step: 'checking', error: '' })
     try {
       const info = await window.api.checkUpdate()
+      // 请求在途期间用户可能已经点了下载（或 sync 已把状态对齐为下载中/就绪），
+      // 此时旧结果会把 UI 覆盖回 available，看起来像下载被中断。
+      if (get().step === 'downloading' || get().step === 'ready') return
       if (info?.error) {
         set(silent ? { step: 'idle' } : { step: 'idle', error: info.error })
       } else if (!info?.hasUpdate) {
@@ -98,6 +101,21 @@ export const useUpdateStore = create<UpdateStore>((set, get) => ({
   download: async () => {
     const { step } = get()
     if (step === 'downloading' || step === 'ready') return
+    // 页面重建可能把前端状态重置成 idle/available，但后端可能仍在下载。
+    // 先对齐一次，命中下载中/就绪就直接采用后端状态，避免重复触发下载。
+    try {
+      const st = await window.api.getUpdateState()
+      if (st?.state === 'downloading' || st?.state === 'verifying' || st?.state === 'installing') {
+        set({ step: 'downloading', hasUpdate: true })
+        return
+      }
+      if (st?.state === 'ready') {
+        set({ step: 'ready', hasUpdate: true })
+        return
+      }
+    } catch {
+      // 对齐失败不阻断用户主动下载，后端 DownloadLatest 仍会做状态保护
+    }
     set({ step: 'downloading', progress: 0, error: '' })
     try {
       const r = await window.api.downloadUpdate()
