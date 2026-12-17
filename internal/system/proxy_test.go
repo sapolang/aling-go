@@ -89,6 +89,55 @@ func TestProxyForRequestPropagatesEnvError(t *testing.T) {
 	}
 }
 
+func TestProxyFuncRereadsSystemProxyPerRequest(t *testing.T) {
+	noEnv := func(*http.Request) (*url.URL, error) { return nil, nil }
+	first := &systemProxy{https: testProxyURL(t, "http://127.0.0.1:7897")}
+	second := &systemProxy{https: testProxyURL(t, "http://127.0.0.1:7898")}
+	probeCalls := 0
+	probe := func() *systemProxy {
+		probeCalls++
+		if probeCalls == 1 {
+			return first
+		}
+		return second
+	}
+
+	proxyFn := proxyFuncWithProbe(probe, noEnv)
+	req := httptest.NewRequest(http.MethodGet, "https://github.com/sapolang/aling-go", nil)
+
+	got1, err := proxyFn(req)
+	if err != nil || got1 == nil || got1.String() != first.https.String() {
+		t.Fatalf("first proxy = %v, %v; want %s", got1, err, first.https)
+	}
+	got2, err := proxyFn(req)
+	if err != nil || got2 == nil || got2.String() != second.https.String() {
+		t.Fatalf("second proxy = %v, %v; want %s (proxy started after app launch)", got2, err, second.https)
+	}
+	if probeCalls != 2 {
+		t.Fatalf("system proxy probed %d times; want 2 (once per request)", probeCalls)
+	}
+}
+
+func TestProxyFuncEnvPrioritySkipsSystemProbe(t *testing.T) {
+	envProxy := testProxyURL(t, "http://env-proxy:8080")
+	probeCalls := 0
+	probe := func() *systemProxy {
+		probeCalls++
+		return &systemProxy{https: testProxyURL(t, "http://127.0.0.1:7897")}
+	}
+
+	proxyFn := proxyFuncWithProbe(probe, func(*http.Request) (*url.URL, error) { return envProxy, nil })
+	req := httptest.NewRequest(http.MethodGet, "https://github.com/sapolang/aling-go", nil)
+
+	got, err := proxyFn(req)
+	if err != nil || got == nil || got.String() != envProxy.String() {
+		t.Fatalf("proxy = %v, %v; want env proxy %s", got, err, envProxy)
+	}
+	if probeCalls != 0 {
+		t.Fatalf("system proxy probed %d times; want 0 (env proxy wins, no OS probe needed)", probeCalls)
+	}
+}
+
 func TestParseSCUtilProxy(t *testing.T) {
 	out := `<dictionary> {
   ExceptionsList : <array> {
