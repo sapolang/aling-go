@@ -83,7 +83,7 @@ export default function PdfListenPlayer() {
   useEffect(() => () => setListening(false), [setListening])
   const [aiTarget, setAiTarget] = useState<ArticleAIPanelTarget | null>(null)
   const [listenLoop, setListenLoop] = useState(false)
-  const wordHover = useTextWordHover({})
+  const wordHover = useTextWordHover({ trigger: 'click' })
 
   const scrollRef = useRef<HTMLDivElement>(null)
   const readerRef = useRef<PdfDocumentData | null>(null)
@@ -620,7 +620,7 @@ export default function PdfListenPlayer() {
       )}
 
       {stage === 'read' && (
-        <p className="pdf-listen-hint">+/- 缩放 · 悬停单词查词 · 点击顶部「AI 精读」分析当前句</p>
+        <p className="pdf-listen-hint">+/- 缩放 · 单击单词查词 · 点击顶部「AI 精读」分析当前句</p>
       )}
 
       {stage === 'read' && wordHover.hover && (
@@ -628,8 +628,7 @@ export default function PdfListenPlayer() {
           word={wordHover.hover.word}
           sentence={wordHover.hover.sentence}
           anchor={wordHover.hover.anchor}
-          onMouseEnter={wordHover.keepHover}
-          onMouseLeave={wordHover.scheduleHideHover}
+          onDismiss={wordHover.cancelHover}
         />
       )}
       <ArticleAIPanel

@@ -12,7 +12,7 @@ export interface TextWordHoverHandle {
   currentSentence: string
   showLookup: boolean
   renderWords: (text: string, sentence: string, keyPrefix: string) => ReactNode
-  /** 给 PDF 文本层这类非 React 渲染的文字定位悬停词 */
+  /** 给 PDF 文本层这类非 React 渲染的文字定位查词卡片（单击触发） */
   scheduleHover: (word: string, sentence: string, target: HTMLElement | DOMRect) => void
   handleWordClick: (word: string, sentence: string) => void
   cancelHover: () => void
@@ -26,16 +26,23 @@ interface UseTextWordHoverOptions {
   isSavedWord?: (word: string) => boolean
   /** 点击单词准备查词时调用，精听页可在这里暂停朗读 */
   onWordOpen?: () => void
+  /**
+   * 查词卡片触发方式：
+   * - 'hover'：悬停 150ms 弹出
+   * - 'click'：单击弹出，不会在连续滚动时误弹（默认）
+   */
+  trigger?: 'hover' | 'click'
 }
 
 /**
- * 与播放页字幕相同的悬停查词交互，但不依赖播放器 store / media 元素。
- * 提取成独立 hook 后，PDF 精听页只复用 WordHoverCard 做悬停查词；
+ * 与播放页字幕相同的查词交互，但不依赖播放器 store / media 元素。
+ * 触发方式由 trigger 决定，默认单击，避免鼠标划过或连续滚动时误弹查词卡。
  * 点击详情弹窗（showLookup/handleWordClick 等）仍供网页阅读器等页面使用。
  */
 export function useTextWordHover({
   isSavedWord = () => false,
   onWordOpen,
+  trigger = 'click',
 }: UseTextWordHoverOptions): TextWordHoverHandle {
   const [selectedWord, setSelectedWord] = useState('')
   const [currentSentence, setCurrentSentence] = useState('')
@@ -44,38 +51,47 @@ export function useTextWordHover({
   const hoverTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
-  const clearTimers = useCallback(() => {
+  const clearShowTimer = useCallback(() => {
     if (hoverTimer.current) clearTimeout(hoverTimer.current)
-    if (hideTimer.current) clearTimeout(hideTimer.current)
     hoverTimer.current = null
-    hideTimer.current = null
   }, [])
 
   const cancelHover = useCallback(() => {
-    clearTimers()
+    clearShowTimer()
+    if (hideTimer.current) clearTimeout(hideTimer.current)
+    hideTimer.current = null
     setHover(null)
-  }, [clearTimers])
+  }, [clearShowTimer])
 
+  /**
+   * 弹出查词卡片：hover 模式延迟 150ms（避免划过误弹），click 模式立即弹出。
+   * PDF 文本层传入的是 DOMRect（无 getBoundingClientRect），网页词是 HTMLElement。
+   */
   const scheduleHover = useCallback(
     (word: string, sentence: string, target: HTMLElement | DOMRect) => {
       const clean = word.replace(/[^a-zA-Z0-9\-']/g, '')
       if (clean.length < 2) return
-      clearTimers()
+      clearShowTimer()
+      if (hideTimer.current) clearTimeout(hideTimer.current)
+      hideTimer.current = null
       const anchor = 'getBoundingClientRect' in target ? target.getBoundingClientRect() : target
-      hoverTimer.current = setTimeout(() => {
-        setHover({ word: clean, sentence, anchor })
-      }, 150)
+      const show = () => setHover({ word: clean, sentence, anchor })
+      if (trigger === 'hover') {
+        hoverTimer.current = setTimeout(show, 150)
+      } else {
+        show()
+      }
     },
-    [clearTimers],
+    [clearShowTimer, trigger],
   )
 
   const scheduleHideHover = useCallback(() => {
-    if (hoverTimer.current) clearTimeout(hoverTimer.current)
+    clearShowTimer()
     if (hideTimer.current) clearTimeout(hideTimer.current)
     hideTimer.current = setTimeout(() => {
       setHover(null)
     }, 250)
-  }, [])
+  }, [clearShowTimer])
 
   const keepHover = useCallback(() => {
     if (hideTimer.current) clearTimeout(hideTimer.current)
@@ -103,11 +119,10 @@ export function useTextWordHover({
             <span
               key={`${keyPrefix}-${i}`}
               className={`pdf-word ${isSavedWord(part) ? 'is-saved' : ''}`}
-              onMouseEnter={(e) => scheduleHover(part, sentence, e.currentTarget)}
-              onMouseLeave={scheduleHideHover}
               onClick={(e) => {
                 e.stopPropagation()
-                handleWordClick(part, sentence)
+                onWordOpen?.()
+                scheduleHover(part, sentence, e.currentTarget)
               }}
             >
               {part}
@@ -116,7 +131,7 @@ export function useTextWordHover({
         }
         return <span key={`${keyPrefix}-${i}`}>{part}</span>
       }),
-    [handleWordClick, isSavedWord, scheduleHover, scheduleHideHover],
+    [onWordOpen, scheduleHover, isSavedWord],
   )
 
   return {

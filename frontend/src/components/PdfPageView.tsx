@@ -11,7 +11,6 @@ import type { PdfSentenceSpan } from '@/lib/pdfReader'
 
 export interface PdfWordHoverHandlers {
   scheduleHover: (word: string, sentence: string, anchor: DOMRect) => void
-  scheduleHideHover: () => void
 }
 
 interface PdfPageViewProps {
@@ -178,18 +177,12 @@ export function PdfPageView({ doc, pageNumber, scale, sentences, wordHover }: Pd
     return { word, anchor }
   }
 
-  const handleMouseMove = (e: MouseEvent<HTMLDivElement>) => {
+  const handleClick = (e: MouseEvent<HTMLDivElement>) => {
     if (!wordHover || !layout) return
-    if (e.buttons !== 0 || window.getSelection()?.toString()) {
-      wordHover.scheduleHideHover()
-      return
-    }
+    // 划词选中时不拦截，交给浏览器原生选区行为
+    if (window.getSelection()?.toString()) return
     const hit = wordAtPoint(e.clientX, e.clientY)
-    if (!hit) {
-      wordHover.scheduleHideHover()
-      return
-    }
-    wordHover.scheduleHover(hit.word, sentenceOfWord(sentences, hit.word), hit.anchor)
+    if (hit) wordHover.scheduleHover(hit.word, sentenceOfWord(sentences, hit.word), hit.anchor)
   }
 
   return (
@@ -234,11 +227,7 @@ export function PdfPageView({ doc, pageNumber, scale, sentences, wordHover }: Pd
           )}
         </div>
       )}
-      <div
-        className="pdf-page-text-layer"
-        onMouseMove={wordHover ? handleMouseMove : undefined}
-        onMouseLeave={wordHover?.scheduleHideHover}
-      />
+      <div className="pdf-page-text-layer" onClick={wordHover ? handleClick : undefined} />
       <span className="pdf-page-number">{pageNumber}</span>
     </div>
   )
