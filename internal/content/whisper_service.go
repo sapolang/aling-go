@@ -6,11 +6,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -877,7 +879,7 @@ func (s *WhisperService) DownloadWhisperModel(modelName string) error {
 			if ctx.Err() != nil {
 				return err
 			}
-			s.app.Logger.Info("download source failed, trying next", "url", url, "error", err)
+			s.app.Logger.Info("download attempt failed", "url", url, "error", err)
 			return err
 		}
 		return nil
@@ -896,8 +898,30 @@ func (s *WhisperService) CancelDownloadWhisperModel() {
 	}
 }
 
+// downloadHTTPError 携带 HTTP 状态码，让下载逻辑能区分瞬时故障（429/5xx）
+// 和永久性错误（404 等）。前者值得在同一源上重试，后者应尽快切下一个源。
+type downloadHTTPError struct {
+	statusCode int
+	status     string
+}
+
+func (e *downloadHTTPError) Error() string {
+	return "unexpected status: " + e.status
+}
+
+// isTransientDownloadError 判断是否为可重试的瞬时故障。
+func isTransientDownloadError(err error) bool {
+	var httpErr *downloadHTTPError
+	if !errors.As(err, &httpErr) {
+		return false
+	}
+	return httpErr.statusCode == http.StatusTooManyRequests || httpErr.statusCode >= http.StatusInternalServerError
+}
+
 // downloadModel 依次尝试各个下载地址。只有校验通过且重命名成功后才会切换当前模型，
 // 避免下载失败后 WhisperStatus 与转录仍指向一个不存在的模型文件。
+// 单个源遇到 429/5xx 这类瞬时故障时，先在同一源上退避重试，重试耗尽才切下一个源，
+// 避免一次偶发限流就把用户甩到更慢的兜底源（官方源走代理会被甩到海外 CDN）。
 func (s *WhisperService) downloadModel(ctx context.Context, modelName string, urls []string, fetch func(url, tmpPath string) error) error {
 	modelFile := s.modelFileFor(modelName)
 	modelDir := filepath.Join(s.dataDir, "whisper-models")
@@ -910,11 +934,12 @@ func (s *WhisperService) downloadModel(ctx context.Context, modelName string, ur
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := fetch(url, tmpPath); err != nil {
+		fetchErr := s.fetchWithRetry(ctx, url, tmpPath, fetch)
+		if fetchErr != nil {
 			if ctx.Err() != nil {
-				return err
+				return fetchErr
 			}
-			lastErr = err
+			lastErr = fetchErr
 			continue
 		}
 		if err := verifyModelSHA256(tmpPath, modelFile); err != nil {
@@ -932,59 +957,206 @@ func (s *WhisperService) downloadModel(ctx context.Context, modelName string, ur
 	return fmt.Errorf("all download sources failed: %w", lastErr)
 }
 
-// whisperHTTPTransport 沿用项目统一的代理策略：环境变量优先，未设置时回退到
-// 系统代理（macOS SystemConfiguration / Windows WinINET）。从 Finder 启动的 GUI
-// 应用没有 shell 代理环境变量，不接 system.ProxyFunc 会直连导致下载很慢或失败。
+// 同源重试参数。做成变量便于测试时缩短等待。
+var (
+	whisperFetchMaxAttempts = 3
+	whisperFetchRetryDelay  = 800 * time.Millisecond
+)
+
+// fetchWithRetry 在单个下载源上重试瞬时故障（429/5xx）。非瞬时错误立即返回，
+// 由 downloadModel 切换到下一个源；重试耗尽后返回最后一次错误。
+// 每次退避都响应 ctx 取消，避免用户取消后还在后台等待。
+func (s *WhisperService) fetchWithRetry(ctx context.Context, url, tmpPath string, fetch func(url, tmpPath string) error) error {
+	var err error
+	for attempt := 0; attempt < whisperFetchMaxAttempts; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		err = fetch(url, tmpPath)
+		if err == nil || !isTransientDownloadError(err) {
+			return err
+		}
+		if attempt == whisperFetchMaxAttempts-1 {
+			break
+		}
+		if s.app != nil {
+			s.app.Logger.Info("download transient failure, retrying same source",
+				"url", url, "attempt", attempt+1, "error", err)
+		}
+		timer := time.NewTimer(whisperFetchRetryDelay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+	return err
+}
+
+// whisperHTTPTransport 用于 huggingface.co 兜底源：沿用项目统一的代理策略，
+// 环境变量优先、未设置时回退系统代理（macOS SystemConfiguration / Windows WinINET）。
+// 从 Finder 启动的 GUI 应用没有 shell 代理环境变量，不接 system.ProxyFunc 会直连导致失败。
 func whisperHTTPTransport() *http.Transport {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = system.ProxyFunc()
 	return transport
 }
 
-// downloadFromURL 单连接下载到 tmpPath；失败或取消均保留 tmp 文件，下次从头下载。
+// whisperMirrorTransport 用于 hf-mirror.com 国内镜像源：完全不走代理。
+// 系统代理出口通常在海外，hf-mirror 检测到海外请求会把下载 302 到 huggingface
+// 美国 CDN（实测约 111KB/s），比直连命中的国内 CDN（实测约 280KB/s）慢得多。
+// 因此这里显式禁用代理（包括环境变量代理），整个 302 重定向链都直连。
+func whisperMirrorTransport() *http.Transport {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
+	return transport
+}
+
+// whisperTransportFor 按下载源选择 transport：国内镜像避开系统代理，兜底源保留统一策略。
+func whisperTransportFor(modelURL string) *http.Transport {
+	if strings.HasPrefix(modelURL, "https://hf-mirror.com/") {
+		return whisperMirrorTransport()
+	}
+	return whisperHTTPTransport()
+}
+
+// downloadFromURL 单连接下载到 tmpPath。已有 tmp 文件时用 HTTP Range 从断点续传；
+// 服务器不支持续传（返回 200）或临时文件范围失效（416/Content-Range 不匹配）时
+// 丢弃 tmp 从头下载。失败或取消均保留 tmp 文件供下次续传。
 func (s *WhisperService) downloadFromURL(ctx context.Context, url, tmpPath string) error {
-	client := &http.Client{Transport: whisperHTTPTransport(), Timeout: 30 * 60 * 1e9}
+	client := &http.Client{Transport: whisperTransportFor(url), Timeout: 30 * 60 * 1e9}
+	for attempt := 0; attempt < 2; attempt++ {
+		var offset int64
+		if fi, err := os.Stat(tmpPath); err == nil && fi.Mode().IsRegular() {
+			offset = fi.Size()
+		}
+		restart, err := s.downloadFromURLAttempt(ctx, client, url, tmpPath, offset)
+		if !restart {
+			return err
+		}
+		if err := os.Remove(tmpPath); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	return fmt.Errorf("download restart limit exceeded")
+}
+
+// downloadFromURLAttempt 发起一次 GET，offset > 0 时带 Range 续传。
+// 返回 restart=true 表示已有临时文件不可续传，需要删除后从头再试。
+func (s *WhisperService) downloadFromURLAttempt(ctx context.Context, client *http.Client, url, tmpPath string, offset int64) (bool, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return err
+		return false, err
+	}
+	// 避免自动 gzip 让字节偏移与 Content-Range 不一致
+	req.Header.Set("Accept-Encoding", "identity")
+	if offset > 0 {
+		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", offset))
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("unexpected status: %s", resp.Status)
+
+	if resp.StatusCode == http.StatusRequestedRangeNotSatisfiable && offset > 0 {
+		return true, nil
 	}
 
-	out, err := os.Create(tmpPath)
+	appendMode := false
+	var total int64
+	switch resp.StatusCode {
+	case http.StatusPartialContent:
+		if offset == 0 {
+			return false, &downloadHTTPError{statusCode: resp.StatusCode, status: resp.Status}
+		}
+		start, size, parseErr := parseContentRange(resp.Header.Get("Content-Range"))
+		if parseErr != nil || start != offset {
+			// 范围的起点/格式对不上，丢弃本地状态从头下载更安全
+			return true, nil
+		}
+		appendMode = true
+		total = size
+	case http.StatusOK:
+		// 服务器不支持 Range，忽略本地断点从头覆盖
+		offset = 0
+		total = resp.ContentLength
+	default:
+		return false, &downloadHTTPError{statusCode: resp.StatusCode, status: resp.Status}
+	}
+
+	openFlags := os.O_CREATE | os.O_WRONLY | os.O_TRUNC
+	if appendMode {
+		openFlags = os.O_CREATE | os.O_WRONLY | os.O_APPEND
+	}
+	out, err := os.OpenFile(tmpPath, openFlags, 0600)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer out.Close()
 
-	total := resp.ContentLength
-	var done int64
+	if offset > 0 {
+		s.emitDownloadProgress(offset, total)
+	}
+	done := offset
 	buf := make([]byte, 32*1024)
 	for {
 		if err := ctx.Err(); err != nil {
-			return err
+			return false, err
 		}
 		n, rerr := resp.Body.Read(buf)
 		if n > 0 {
 			if _, werr := out.Write(buf[:n]); werr != nil {
-				return fmt.Errorf("write error: %w", werr)
+				return false, fmt.Errorf("write error: %w", werr)
 			}
 			done += int64(n)
 			s.emitDownloadProgress(done, total)
 		}
 		if rerr == io.EOF {
-			return nil
+			if total >= 0 && done != total {
+				return false, fmt.Errorf("incomplete download: got %d of %d bytes", done, total)
+			}
+			return false, nil
 		}
 		if rerr != nil {
-			return rerr
+			return false, rerr
 		}
 	}
+}
+
+// parseContentRange 解析 206 响应的 Content-Range（bytes start-end/total）。
+// total 可能为 "*"，此时返回 -1 表示总大小未知。
+func parseContentRange(header string) (start, total int64, err error) {
+	const prefix = "bytes "
+	if !strings.HasPrefix(header, prefix) {
+		return 0, 0, fmt.Errorf("invalid Content-Range: %q", header)
+	}
+	spec := strings.TrimPrefix(header, prefix)
+	rangePart, totalPart, ok := strings.Cut(spec, "/")
+	if !ok {
+		return 0, 0, fmt.Errorf("invalid Content-Range: %q", header)
+	}
+	startPart, endPart, ok := strings.Cut(rangePart, "-")
+	if !ok {
+		return 0, 0, fmt.Errorf("invalid Content-Range: %q", header)
+	}
+	start, err = strconv.ParseInt(startPart, 10, 64)
+	if err != nil || start < 0 {
+		return 0, 0, fmt.Errorf("invalid Content-Range: %q", header)
+	}
+	end, err := strconv.ParseInt(endPart, 10, 64)
+	if err != nil || end < start {
+		return 0, 0, fmt.Errorf("invalid Content-Range: %q", header)
+	}
+	if totalPart == "*" {
+		return start, -1, nil
+	}
+	total, err = strconv.ParseInt(totalPart, 10, 64)
+	if err != nil || total <= end {
+		return 0, 0, fmt.Errorf("invalid Content-Range: %q", header)
+	}
+	return start, total, nil
 }
 
 // emitDownloadProgress 只在整数百分比变化时更新并 emit，避免每读 32KB 就发一次跨进程事件

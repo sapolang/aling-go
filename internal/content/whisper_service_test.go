@@ -7,11 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"aling-go/internal/config"
 )
@@ -52,6 +54,22 @@ func TestWhisperHTTPTransportUsesProxyFunc(t *testing.T) {
 	// 必须是独立 clone，不能改到全局 DefaultTransport 上影响其他 HTTP 客户端
 	if defaultTransport, ok := http.DefaultTransport.(*http.Transport); ok && transport == defaultTransport {
 		t.Fatal("不应直接复用全局 DefaultTransport")
+	}
+}
+
+func TestWhisperTransportForSource(t *testing.T) {
+	// 国内镜像源完全不走代理（含环境变量代理），避免出口在海外被甩到美国 CDN；
+	// huggingface.co 兜底源则继续走统一的代理策略。
+	mirror := whisperTransportFor("https://hf-mirror.com/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin")
+	if mirror.Proxy != nil {
+		t.Fatal("hf-mirror transport 不应走代理（Proxy 应为 nil）")
+	}
+	hf := whisperTransportFor("https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin")
+	if hf.Proxy == nil {
+		t.Fatal("huggingface transport 应配置代理函数")
+	}
+	if mirror == hf {
+		t.Fatal("国内外镜像源应使用不同的 transport 实例")
 	}
 }
 
@@ -164,6 +182,311 @@ func TestDownloadModelCancelStopsAndKeepsTmp(t *testing.T) {
 	}
 	if _, statErr := os.Stat(filepath.Join(modelDir, "ggml-base.bin")); statErr == nil {
 		t.Fatal("取消后不应安装模型文件")
+	}
+}
+
+func TestDownloadFromURL429IsTransient(t *testing.T) {
+	// 端到端确认 downloadFromURL 返回的 429 错误能被识别为瞬时故障，
+	// 否则 fetchWithRetry 不会重试（这是本次修复的关键链路）。
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer srv.Close()
+
+	s := &WhisperService{}
+	err := s.downloadFromURL(context.Background(), srv.URL, filepath.Join(t.TempDir(), "x.tmp"))
+	if err == nil {
+		t.Fatal("429 应返回错误")
+	}
+	if !isTransientDownloadError(err) {
+		t.Fatalf("downloadFromURL 的 429 错误应被识别为瞬时故障, got %T: %v", err, err)
+	}
+}
+
+func TestDownloadFromURLResumesWithRange(t *testing.T) {
+	const content = "hello world"
+	var gotRange string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotRange = r.Header.Get("Range")
+		if gotRange != "bytes=6-" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes 6-%d/%d", len(content)-1, len(content)))
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write([]byte(content[6:]))
+	}))
+	defer srv.Close()
+
+	tmp := filepath.Join(t.TempDir(), "x.tmp")
+	if err := os.WriteFile(tmp, []byte(content[:6]), 0644); err != nil {
+		t.Fatal(err)
+	}
+	s := &WhisperService{dlProgress: -1}
+	if err := s.downloadFromURL(context.Background(), srv.URL, tmp); err != nil {
+		t.Fatalf("续传失败: %v", err)
+	}
+	got, err := os.ReadFile(tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != content {
+		t.Fatalf("续传后内容=%q, want %q", got, content)
+	}
+	if gotRange != "bytes=6-" {
+		t.Fatalf("Range=%q, want bytes=6-", gotRange)
+	}
+}
+
+func TestDownloadFromURLRestartsWhenServerIgnoresRange(t *testing.T) {
+	const content = "fresh full body"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// 模拟不支持 Range 的服务器：忽略 Range 返回 200 全量内容
+		_, _ = w.Write([]byte(content))
+	}))
+	defer srv.Close()
+
+	tmp := filepath.Join(t.TempDir(), "x.tmp")
+	if err := os.WriteFile(tmp, []byte("stale partial"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	s := &WhisperService{dlProgress: -1}
+	if err := s.downloadFromURL(context.Background(), srv.URL, tmp); err != nil {
+		t.Fatalf("忽略 Range 时从头下载失败: %v", err)
+	}
+	got, err := os.ReadFile(tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != content {
+		t.Fatalf("应覆盖为全量内容=%q, got %q", content, got)
+	}
+}
+
+func TestDownloadFromURLRestartsOn416(t *testing.T) {
+	const content = "restart ok"
+	requests := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		if r.Header.Get("Range") != "" {
+			w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+			return
+		}
+		_, _ = w.Write([]byte(content))
+	}))
+	defer srv.Close()
+
+	tmp := filepath.Join(t.TempDir(), "x.tmp")
+	if err := os.WriteFile(tmp, []byte("corrupt partial larger than remote"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	s := &WhisperService{dlProgress: -1}
+	if err := s.downloadFromURL(context.Background(), srv.URL, tmp); err != nil {
+		t.Fatalf("416 后应从头下载成功: %v", err)
+	}
+	got, err := os.ReadFile(tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != content {
+		t.Fatalf("416 后内容=%q, want %q", got, content)
+	}
+	if requests != 2 {
+		t.Fatalf("应发出一次 Range 请求和一次重试请求，共 %d 次", requests)
+	}
+}
+
+func TestDownloadFromURLRestartsOnInvalidContentRange(t *testing.T) {
+	const content = "range mismatch restart"
+	requests := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		if r.Header.Get("Range") != "" {
+			// 起点与请求的 offset 不匹配
+			w.Header().Set("Content-Range", "bytes 0-3/20")
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write([]byte("abcd"))
+			return
+		}
+		_, _ = w.Write([]byte(content))
+	}))
+	defer srv.Close()
+
+	tmp := filepath.Join(t.TempDir(), "x.tmp")
+	if err := os.WriteFile(tmp, []byte("partial"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	s := &WhisperService{dlProgress: -1}
+	if err := s.downloadFromURL(context.Background(), srv.URL, tmp); err != nil {
+		t.Fatalf("Content-Range 不匹配后应从头下载成功: %v", err)
+	}
+	got, err := os.ReadFile(tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != content {
+		t.Fatalf("Content-Range 不匹配后内容=%q, want %q", got, content)
+	}
+	if requests != 2 {
+		t.Fatalf("应发出一次 Range 请求和一次重试请求，共 %d 次", requests)
+	}
+}
+
+func TestParseContentRange(t *testing.T) {
+	tests := []struct {
+		header  string
+		start   int64
+		total   int64
+		wantErr bool
+	}{
+		{"bytes 6-10/11", 6, 11, false},
+		{"bytes 0-0/1", 0, 1, false},
+		{"bytes 6-10/*", 6, -1, false},
+		{"", 0, 0, true},
+		{"items 0-1/2", 0, 0, true},
+		{"bytes 6-10", 0, 0, true},
+		{"bytes -1-10/11", 0, 0, true},
+		{"bytes 10-6/11", 0, 0, true},
+		{"bytes 6-10/10", 0, 0, true},
+		{"bytes 6-10/x", 0, 0, true},
+	}
+	for _, tt := range tests {
+		start, total, err := parseContentRange(tt.header)
+		if tt.wantErr {
+			if err == nil {
+				t.Errorf("parseContentRange(%q) 应返回错误", tt.header)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("parseContentRange(%q) 意外错误: %v", tt.header, err)
+			continue
+		}
+		if start != tt.start || total != tt.total {
+			t.Errorf("parseContentRange(%q)=(%d,%d), want (%d,%d)", tt.header, start, total, tt.start, tt.total)
+		}
+	}
+}
+
+func TestDownloadModelRetriesTransientErrorOnSameSource(t *testing.T) {
+	dir := t.TempDir()
+	s := &WhisperService{dataDir: dir, dlProgress: -1}
+
+	oldDelay, oldMax := whisperFetchRetryDelay, whisperFetchMaxAttempts
+	whisperFetchRetryDelay, whisperFetchMaxAttempts = 0, 3
+	defer func() { whisperFetchRetryDelay, whisperFetchMaxAttempts = oldDelay, oldMax }()
+
+	firstCalls, secondCalls := 0, 0
+	err := s.downloadModel(context.Background(), "base", []string{
+		"https://example.invalid/first",
+		"https://example.invalid/second",
+	}, func(url, tmpPath string) error {
+		if strings.Contains(url, "first") {
+			firstCalls++
+			// 前两次模拟 429，第三次模拟下载成功（写入非真实模型内容，随后由校验拦截）
+			if firstCalls < 3 {
+				return &downloadHTTPError{statusCode: http.StatusTooManyRequests, status: "429 Too Many Requests"}
+			}
+			if err := os.WriteFile(tmpPath, []byte("fake model"), 0644); err != nil {
+				return err
+			}
+			return nil
+		}
+		secondCalls++
+		return errors.New("should not switch source")
+	})
+	// 校验会失败（内容非真实模型），但关键是不该切到第二个源
+	if err == nil {
+		t.Fatal("非法内容应校验失败")
+	}
+	if firstCalls != 3 {
+		t.Fatalf("429 应在同一源重试到成功，first 调用次数=%d, want 3", firstCalls)
+	}
+	if secondCalls != 0 {
+		t.Fatalf("重试成功后不应切到第二个源，second 调用次数=%d, want 0", secondCalls)
+	}
+	if !strings.Contains(err.Error(), "SHA256 mismatch") {
+		t.Fatalf("重试成功后应进入校验阶段，got %v", err)
+	}
+}
+
+func TestDownloadModelSwitchesSourceAfterRetriesExhausted(t *testing.T) {
+	dir := t.TempDir()
+	s := &WhisperService{dataDir: dir, dlProgress: -1}
+
+	oldDelay, oldMax := whisperFetchRetryDelay, whisperFetchMaxAttempts
+	whisperFetchRetryDelay, whisperFetchMaxAttempts = 0, 2
+	defer func() { whisperFetchRetryDelay, whisperFetchMaxAttempts = oldDelay, oldMax }()
+
+	firstCalls, secondCalls := 0, 0
+	err := s.downloadModel(context.Background(), "base", []string{
+		"https://example.invalid/first",
+		"https://example.invalid/second",
+	}, func(url, _ string) error {
+		if strings.Contains(url, "first") {
+			firstCalls++
+			return &downloadHTTPError{statusCode: http.StatusTooManyRequests, status: "429"}
+		}
+		secondCalls++
+		return errors.New("second source reached")
+	})
+	if err == nil {
+		t.Fatal("所有源失败应返回错误")
+	}
+	if firstCalls != 2 {
+		t.Fatalf("同源应重试到上限，first 调用次数=%d, want 2", firstCalls)
+	}
+	if secondCalls != 1 {
+		t.Fatalf("重试耗尽后应切到第二个源，second 调用次数=%d, want 1", secondCalls)
+	}
+}
+
+func TestDownloadModelDoesNotRetryPermanentError(t *testing.T) {
+	dir := t.TempDir()
+	s := &WhisperService{dataDir: dir, dlProgress: -1}
+
+	oldDelay, oldMax := whisperFetchRetryDelay, whisperFetchMaxAttempts
+	whisperFetchRetryDelay, whisperFetchMaxAttempts = 0, 3
+	defer func() { whisperFetchRetryDelay, whisperFetchMaxAttempts = oldDelay, oldMax }()
+
+	calls := 0
+	err := s.downloadModel(context.Background(), "base", []string{
+		"https://example.invalid/first",
+		"https://example.invalid/second",
+	}, func(url, _ string) error {
+		calls++
+		return &downloadHTTPError{statusCode: http.StatusNotFound, status: "404 Not Found"}
+	})
+	if err == nil {
+		t.Fatal("所有源失败应返回错误")
+	}
+	if calls != 2 {
+		t.Fatalf("404 属永久错误不应重试，总调用次数=%d, want 2（每源一次）", calls)
+	}
+}
+
+func TestFetchWithRetryRespectsCancelDuringBackoff(t *testing.T) {
+	s := &WhisperService{}
+
+	oldDelay, oldMax := whisperFetchRetryDelay, whisperFetchMaxAttempts
+	whisperFetchRetryDelay, whisperFetchMaxAttempts = 2*time.Second, 3
+	defer func() { whisperFetchRetryDelay, whisperFetchMaxAttempts = oldDelay, oldMax }()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	calls := 0
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		cancel()
+	}()
+	err := s.fetchWithRetry(ctx, "https://example.invalid/x", "", func(_, _ string) error {
+		calls++
+		return &downloadHTTPError{statusCode: http.StatusTooManyRequests, status: "429"}
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("退避中取消应返回 context.Canceled, got %v", err)
+	}
+	if calls != 1 {
+		t.Fatalf("取消后不应再重试，调用次数=%d, want 1", calls)
 	}
 }
 
